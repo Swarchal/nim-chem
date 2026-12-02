@@ -10,10 +10,18 @@
 ## ID; an environment covering the same bonds as one seen before is
 ## dropped. Radius 2 corresponds to ECFP4 / FCFP4, radius 3 to ECFP6.
 ##
-## Chirality is not included (RDKit's `useChirality` uses CIP labels).
+## With `includeChirality`, as RDKit's `includeChirality`: a stereocentre
+## whose neighbours are all single-bonded with distinct invariants hashes in
+## its R/S label, and a stereo double bond's E/Z label changes its bond
+## invariant. The labels are RDKit's legacy ones (`legacyCipLabels`), which
+## its fingerprints use under its default (legacy) stereo perception.
 
 import std/[tables, sets, algorithm, bitops]
-import ./[mol, elements, valence, rings, query, smarts, substruct, bitvect, rdkitdata]
+import
+  ./[
+    mol, elements, valence, rings, query, smarts, substruct, bitvect, rdkitdata,
+    ciplabels, legacycip,
+  ]
 
 type MorganEnv* =
   tuple
@@ -102,8 +110,37 @@ proc featureInvariants*(m: Mol): seq[uint32] =
     for match in m.substructMatches(q, uniquify = false, maxMatches = 1000):
       result[match[0]] = result[match[0]] or (1'u32 shl j)
 
+func bondInvariants(
+    m: Mol, useBondTypes, includeChirality: bool, labels: CipLabels
+): seq[uint32] =
+  ## RDKit's Morgan bond invariants: the bond type (or 1 without
+  ## `useBondTypes`); with chirality, an E or Z double bond gets
+  ## 100 + 10 * type + RDKit's `STEREOE` (3) or `STEREOZ` (2).
+  result = newSeq[uint32](m.numBonds)
+  for bondIndex, bond in m.bonds:
+    result[bondIndex] =
+      if not useBondTypes:
+        1
+      elif includeChirality and labels.bonds[bondIndex] == clE:
+        100 + 10 * rdkitBondType(bond.order) + 3
+      elif includeChirality and labels.bonds[bondIndex] == clZ:
+        100 + 10 * rdkitBondType(bond.order) + 2
+      else:
+        rdkitBondType(bond.order)
+
+func chiralityValue(label: CipLabel): uint32 =
+  ## What a chiral atom hashes in: 3 for R, 2 for S, 1 otherwise.
+  case label
+  of clR: 3
+  of clS: 2
+  else: 1
+
 func morganEnvironments*(
-    m: Mol, invariants: openArray[uint32], radius = 2, useBondTypes = true
+    m: Mol,
+    invariants: openArray[uint32],
+    radius = 2,
+    useBondTypes = true,
+    includeChirality = false,
 ): seq[MorganEnv] =
   ## The environments of a Morgan fingerprint built from per-atom
   ## `invariants`: every atom at radius 0, then each round's new
@@ -112,6 +149,13 @@ func morganEnvironments*(
   let n = m.numAtoms
   if invariants.len != n:
     raise newException(ValueError, "need one invariant per atom")
+  let labels =
+    if includeChirality:
+      legacyCipLabels(m)
+    else:
+      initCipLabels(n, m.numBonds)
+  let bondInvariant = bondInvariants(m, useBondTypes, includeChirality, labels)
+  var chiralAtoms = newSeq[bool](n) # atoms that have started hashing in R/S
   # per atom, the bonds within the current radius: `words` words each
   let words = (m.numBonds + 63) div 64
   var current = @invariants
@@ -139,12 +183,7 @@ func morganEnvironments*(
         nextHood[i * words + (bi shr 6)].setBit(bi and 63)
         for k in 0 ..< words:
           nextHood[i * words + k] = nextHood[i * words + k] or hood[nb * words + k]
-        let bt =
-          if useBondTypes:
-            rdkitBondType(m.bonds[bi].order)
-          else:
-            1
-        nbrs.add (bt, current[nb])
+        nbrs.add (bondInvariant[bi], current[nb])
       nbrs.sort()
       var h = layer.uint32
       hashCombine(h, current[i])
@@ -153,6 +192,19 @@ func morganEnvironments*(
         hashCombine(pairHash, bt)
         hashCombine(pairHash, inv)
         hashCombine(h, pairHash)
+      if includeChirality and m.atoms[i].chiral != ctNone:
+        # an atom looks chiral once all its bonds are single and its
+        # neighbours' invariants differ; from then on it adds its label
+        var looksChiral = chiralAtoms[i]
+        if not looksChiral:
+          looksChiral = true
+          for k, (bt, inv) in nbrs:
+            if bt != rdkitBondType(boSingle) or (k > 0 and inv == nbrs[k - 1][1]):
+              looksChiral = false
+              break
+        if looksChiral:
+          chiralAtoms[i] = true
+          hashCombine(h, chiralityValue(labels.atoms[i]))
       next[i] = h
       round.add (h, i)
     # an environment covering the same bonds as an earlier one adds nothing
@@ -178,20 +230,33 @@ proc morganInvariants*(m: Mol, useFeatures = false): seq[uint32] =
     connectivityInvariants(m)
 
 proc morganCounts*(
-    m: Mol, radius = 2, useFeatures = false, useBondTypes = true
+    m: Mol,
+    radius = 2,
+    useFeatures = false,
+    useBondTypes = true,
+    includeChirality = false,
 ): CountTable[uint32] =
   ## The unfolded Morgan fingerprint: how often each environment hash
   ## occurs (RDKit's `GetSparseCountFingerprint`).
-  for e in morganEnvironments(m, morganInvariants(m, useFeatures), radius, useBondTypes):
+  for e in morganEnvironments(
+    m, morganInvariants(m, useFeatures), radius, useBondTypes, includeChirality
+  ):
     result.inc e.id
 
 proc morganFingerprint*(
-    m: Mol, radius = 2, nBits = 2048, useFeatures = false, useBondTypes = true
+    m: Mol,
+    radius = 2,
+    nBits = 2048,
+    useFeatures = false,
+    useBondTypes = true,
+    includeChirality = false,
 ): BitVect =
   ## The Morgan fingerprint folded to `nBits` bits (RDKit's
   ## `GetFingerprint`; radius 2 is ECFP4, or FCFP4 with `useFeatures`).
   if nBits <= 0:
     raise newException(ValueError, "nBits must be positive")
   result = initBitVect(nBits)
-  for e in morganEnvironments(m, morganInvariants(m, useFeatures), radius, useBondTypes):
+  for e in morganEnvironments(
+    m, morganInvariants(m, useFeatures), radius, useBondTypes, includeChirality
+  ):
     result.incl int(e.id mod nBits.uint32)

@@ -143,3 +143,37 @@ suite "Morgan fingerprints":
         m.substructMatches(parseSmarts("[OH]")).len
 
     check work("c1ccccc1O") > 0
+
+suite "chiral Morgan fingerprints":
+  test "R/S and E/Z are hashed in as RDKit does (includeChirality)":
+    # RDKit 2026.03: GetMorganGenerator(radius=2, includeChirality=True)
+    let rIds = parseSmiles("C[C@H](N)O").morganCounts(includeChirality = true)
+    check ids(rIds).mapIt(it[0]) ==
+      @[
+        847957139'u32, 864662311'u32, 1542633699'u32, 1882819289'u32, 2245273601'u32,
+        2246728737'u32, 2599973650'u32, 3537119515'u32,
+      ]
+    let sIds = parseSmiles("C[C@@H](N)O").morganCounts(includeChirality = true)
+    check 1882819288'u32 in sIds and 1882819289'u32 notin sIds
+    let eIds = parseSmiles("F/C=C/Cl").morganCounts(includeChirality = true)
+    check ids(eIds) ==
+      @[
+        (195319295'u32, 1),
+        (475375217'u32, 1),
+        (882399112'u32, 1),
+        (1016841875'u32, 1),
+        (1628885716'u32, 1),
+        (1789188163'u32, 1),
+        (2246703798'u32, 2),
+        (4110200932'u32, 1),
+      ]
+
+  test "enantiomers differ only with includeChirality":
+    let r = parseSmiles("N[C@@H](C)C(=O)O")
+    let s = parseSmiles("N[C@H](C)C(=O)O")
+    check r.morganFingerprint == s.morganFingerprint
+    check r.morganFingerprint(includeChirality = true) !=
+      s.morganFingerprint(includeChirality = true)
+    # without stereo, chirality changes nothing
+    let plain = parseSmiles("CC(=O)Oc1ccccc1C(=O)O")
+    check ids(plain.morganCounts(includeChirality = true)) == ids(plain.morganCounts)

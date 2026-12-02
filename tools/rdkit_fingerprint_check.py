@@ -6,8 +6,10 @@ Usage: python tools/rdkit_fingerprint_check.py [smiles_file]
 For the NCI molecules and the stereoisomers RDKit enumerates from them,
 compares, molecule by molecule:
   * the starting atom invariants (connectivity and feature),
-  * unfolded count fingerprints (ECFP and FCFP, radius 0 to 3),
-  * folded bit fingerprints (radius 2, 2048 and 1024 bits),
+  * unfolded count fingerprints (ECFP and FCFP, radius 0 to 3), without
+    and with chirality (RDKit's default, legacy, stereo perception),
+  * folded bit fingerprints (radius 2, 2048 and 1024 bits, without and
+    with chirality),
 and on edge cases (all isotopes RDKit knows and some it doesn't, labelled
 dummy atoms, molecules with over 1,000 atoms matching a feature pattern),
 plus similarities between random pairs (Tanimoto, Dice, cosine, Tversky),
@@ -88,13 +90,26 @@ for label, ms in [("NCI", mols), ("stereoisomers", stereo), ("edge cases", edge)
                 if not row.startswith("ERROR"):
                     compare(f"{tag} counts r{radius}", parse_counts(row),
                             gen.GetSparseCountFingerprint(m).GetNonzeroElements(), k)
+    # chirality (RDKit's default, legacy, stereo perception), ECFP and FCFP
+    for features in [False, True]:
+        tag = "chiral feature" if features else "chiral connectivity"
+        flags = ["--chiral"] + (["--features"] if features else [])
+        for radius in range(4):
+            gen = G.GetMorganGenerator(radius=radius, includeChirality=True, atomInvariantsGenerator=
+                                       G.GetMorganFeatureAtomInvGen() if features else None)
+            rows = run(smis, "counts", radius, *flags)
+            for k, (m, row) in enumerate(zip(ms, rows)):
+                if not row.startswith("ERROR"):
+                    compare(f"{tag} counts r{radius}", parse_counts(row),
+                            gen.GetSparseCountFingerprint(m).GetNonzeroElements(), k)
     for nbits in [2048, 1024]:
-        gen = G.GetMorganGenerator(radius=2, fpSize=nbits)
-        rows = run(smis, "bits", 2, nbits)
-        for k, (m, row) in enumerate(zip(ms, rows)):
-            if not row.startswith("ERROR"):
-                compare(f"bits {nbits}", [int(x) for x in row.split()],
-                        list(gen.GetFingerprint(m).GetOnBits()), k)
+        for chiral in [False, True]:
+            gen = G.GetMorganGenerator(radius=2, fpSize=nbits, includeChirality=chiral)
+            rows = run(smis, "bits", 2, nbits, *(["--chiral"] if chiral else []))
+            for k, (m, row) in enumerate(zip(ms, rows)):
+                if not row.startswith("ERROR"):
+                    compare(f"{'chiral ' if chiral else ''}bits {nbits}", [int(x) for x in row.split()],
+                            list(gen.GetFingerprint(m).GetOnBits()), k)
     print(f"== {label}: {dict(stats)}")
     for key, ex in examples.items():
         print(f"   {key}: {ex}")

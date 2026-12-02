@@ -82,6 +82,10 @@ writeFile("acid.svg", m.toSvg(highlightAtoms = acidAtoms,
   each chiral atom in 2D. SD files are read record by record from a string,
   stream or file (`sdfRecords`, `readSdf`), keeping names and data items;
   unreadable records are reported rather than stopping the read.
+- **CIP labels**: `legacyCipLabels` gives R/S for stereocentres and E/Z
+  for stereo double bonds exactly as RDKit's default (legacy) stereo
+  perception does (`_CIPCode`, `STEREOE`/`STEREOZ`): an approximate,
+  Morgan-style CIP ranking that RDKit's chiral fingerprints rely on.
 - **Explicit hydrogens**: the SMILES and molfile readers turn plain
   hydrogen atoms into H counts, as RDKit does (`removeHs = false` keeps
   them), so `[H]C` reads as `C`. Hydrogens that carry information stay:
@@ -110,7 +114,8 @@ writeFile("acid.svg", m.toSvg(highlightAtoms = acidAtoms,
   `morganEnvironments`, which atom and radius gave each ID), ECFP-style or
   FCFP-style (`useFeatures`), with the same IDs and bits as RDKit's Morgan
   generator. Similarity: Tanimoto, Dice, cosine and Tversky on bit vectors,
-  Tanimoto and Dice on counts, and `bulkTanimoto`. `BitVect` also converts
+  Tanimoto and Dice on counts, and `bulkTanimoto`. With
+  `includeChirality`, R/S and E/Z are hashed in as RDKit does. `BitVect` also converts
   to and from bit strings. Safe to call from threads (`gcsafe`).
 - **2D layout** (`compute2DCoords`, `with2DCoords`): regular rings
   (fused, spiro and bridged ring systems built ring by ring, cages relaxed
@@ -140,6 +145,7 @@ writeFile("acid.svg", m.toSvg(highlightAtoms = acidAtoms,
 | `chem/aromaticity` | Kekulization, aromaticity perception |
 | `chem/canon` | canonical atom ranks, symmetry classes |
 | `chem/stereo` | stereo perception (`assignStereo`) |
+| `chem/ciplabels`, `chem/legacycip` | `CipLabel`; RDKit's legacy CIP ranking and R/S, E/Z labels |
 | `chem/sanitization` | `sanitize`: kekulize, valence check, aromaticity, stereo |
 | `chem/query` | `Query` (atom/bond expression graphs), `toQuery` |
 | `chem/smarts` | SMARTS parser |
@@ -165,6 +171,7 @@ python tools/rdkit_crosscheck.py     # compare against RDKit (needs rdkit)
 python tools/rdkit_smarts_check.py   # substructure search against RDKit
 python tools/rdkit_molfile_check.py  # molfile / SD file I/O against RDKit
 python tools/rdkit_fingerprint_check.py  # Morgan fingerprints against RDKit
+uv run tools/rdkit_cip_check.py      # CIP labels against RDKit
 python tools/rdkit_selfies_check.py   # SELFIES against the selfies package
 python tools/rdkit_descriptor_check.py  # descriptors against RDKit
 python tools/rdkit_depict_check.py   # 2D layouts against RDKit (--sheet FILE.html to compare by eye)
@@ -210,13 +217,17 @@ and 3,887 edge cases (every isotope RDKit knows and some it doesn't,
 labelled dummy atoms, molecules with over 1,000 atoms matching a feature
 pattern), the starting atom invariants (connectivity and feature),
 unfolded count fingerprints at radius 0 to 3 (ECFP- and FCFP-style) and
-folded 2048- and 1024-bit fingerprints: all are identical to RDKit's, as
-are Tanimoto, Dice, cosine and Tversky similarities of 20,000 random pairs.
+folded 2048- and 1024-bit fingerprints, without and with chirality: all
+are identical to RDKit's, as are Tanimoto, Dice, cosine and Tversky similarities of 20,000 random pairs.
 Fingerprints are faster than RDKit's (ECFP4 for the NCI set: 58 vs 116 ms;
 FCFP4: 390 vs 763 ms), and so is similarity: Tanimoto on all 25 million
 NCI pairs takes 2.3 s (RDKit 3.4 s), or 1.0 s when built with
 `--passC:-mpopcnt` (or `-march=native`) so bit counting uses the CPU
 instruction.
+
+The CIP check reads the stereoisomers as RDKit's canonical SMILES and two
+randomised SMILES each (13,488 inputs): `legacyCipLabels` gives exactly
+RDKit's default labels on every one (33,432 R/S and E/Z labels).
 
 The SELFIES check compares with the reference `selfies` package (2.2) on
 the NCI molecules and stereoisomers: translating RDKit's Kekulé SMILES
@@ -282,8 +293,12 @@ drawing the laid-out molecules as SVG 0.4 s (RDKit 3.2 s).
   `strict = false` or another preset), and rings or branches longer than
   4,095 symbols.
 - **Fingerprints**: Morgan only (no atom-pair, topological-torsion, MACCS
-  or RDKit path fingerprints), and without chirality (RDKit's
-  `useChirality` needs CIP labels).
+  or RDKit path fingerprints). Chiral fingerprints use RDKit's legacy CIP
+  labels, so they match RDKit under its default (legacy) stereo
+  perception, not with `SetUseLegacyStereoPerception(False)`.
+- **CIP labels**: the legacy labels are RDKit's approximation, not the
+  full CIP rules: some centres (e.g. some sulfoxides) get the opposite
+  label, and pseudoasymmetric centres (r/s) none.
 - **Stereo scope**: tetrahedral centres and double-bond cis/trans only; no
   allenes, atropisomers or `@SP`/`@TB`/`@OH`/`@AL` (these raise
   `SmilesError`). Double bonds in rings smaller than 8 carry no stereo.

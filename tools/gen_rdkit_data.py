@@ -5,6 +5,8 @@ installed: python tools/gen_rdkit_data.py
   * RDKit's atomic weights (its periodic table, older than the IUPAC values
     in `elements`);
   * the Rb0 radii Labute's approximate surface area uses;
+  * the most common isotope of each element (the legacy CIP ranking codes
+    isotopes relative to it);
   * the Wildman-Crippen atom types (Crippen.txt), in the order RDKit's C++
     code tries them: the pattern-type order of rdkit.Chem.Crippen, except
     that the H rows for H on N ('[#1][#7]') and on the O of an N-oxide/
@@ -24,6 +26,13 @@ def floats(values, per_line=6):
     lines = []
     for k in range(0, len(values), per_line):
         lines.append("  " + ", ".join(repr(float(v)) for v in values[k:k + per_line]) + ",")
+    return "\n".join(lines)
+
+
+def ints(values, per_line=16):
+    lines = []
+    for k in range(0, len(values), per_line):
+        lines.append("  " + ", ".join(str(int(v)) for v in values[k:k + per_line]) + ",")
     return "\n".join(lines)
 
 
@@ -59,6 +68,12 @@ const rdkitAtomicWeights*: array[0..118, float] = [
 # the radii Labute's approximate surface area uses (RDKit's Rb0)
 const rb0Radii*: array[0..118, float] = [
 {floats([pt.GetRb0(z) for z in range(119)])}
+]
+
+# each element's most common isotope (mass number), as RDKit's legacy CIP
+# ranking uses it
+const rdkitMostCommonIsotopes*: array[0..118, int] = [
+{ints([pt.GetMostCommonIsotope(z) for z in range(119)])}
 ]
 
 # Wildman-Crippen atom types, in the order RDKit tries them: each atom

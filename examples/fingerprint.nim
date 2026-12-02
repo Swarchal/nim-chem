@@ -1,7 +1,7 @@
 ## Morgan fingerprints for SMILES on stdin, for cross-checking against RDKit.
 ##
-##   fingerprint counts [radius] [--features]   "id:count id:count ..." per line
-##   fingerprint bits [radius] [nBits] [--features]   on-bit indices per line
+##   fingerprint counts [radius] [--features] [--chiral]   "id:count ..." per line
+##   fingerprint bits [radius] [nBits] [--features] [--chiral]   on-bit indices
 ##   fingerprint invariants [--features]        per-atom starting invariants
 ##   fingerprint similarity    lines "SMILES SMILES" -> Tanimoto (bits),
 ##                             Tanimoto (counts), Dice (bits), Dice (counts),
@@ -15,7 +15,8 @@ let args = commandLineParams()
 if args.len == 0 or args[0] notin ["counts", "bits", "invariants", "similarity"]:
   quit "usage: fingerprint counts|bits|invariants|similarity [radius] [nBits] [--features]"
 let features = "--features" in args
-let nums = args[1 ..^ 1].filterIt(it != "--features").mapIt(parseInt(it))
+let chiral = "--chiral" in args
+let nums = args[1 ..^ 1].filterIt(not it.startsWith("--")).mapIt(parseInt(it))
 let radius =
   if nums.len > 0:
     nums[0]
@@ -48,11 +49,17 @@ for line in stdin.lines:
       continue
     case args[0]
     of "counts":
-      var items = toSeq(morganCounts(m, radius, useFeatures = features).pairs)
+      var items = toSeq(
+        morganCounts(m, radius, useFeatures = features, includeChirality = chiral).pairs
+      )
       items.sort()
       echo items.mapIt($it[0] & ":" & $it[1]).join(" ")
     of "bits":
-      echo toSeq(morganFingerprint(m, radius, nBits, useFeatures = features).onBits)
+      echo toSeq(
+        morganFingerprint(
+          m, radius, nBits, useFeatures = features, includeChirality = chiral
+        ).onBits
+      )
         .join(" ")
     else:
       echo morganInvariants(m, features).join(" ")

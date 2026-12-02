@@ -21,7 +21,7 @@ func cmpSeq(a, b: seq[int]): int =
       return cmp(a[i], b[i])
   cmp(a.len, b.len)
 
-func denseRanks(keys: seq[seq[int]]): (seq[int], int) =
+func denseRanks*(keys: seq[seq[int]]): (seq[int], int) =
   ## Dense ranks (0..k-1) of keys, equal keys sharing a rank, and k.
   var idx = toSeq(0 ..< keys.len)
   idx.sort(
