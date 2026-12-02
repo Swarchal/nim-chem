@@ -10,10 +10,12 @@ type
     clPseudoS = "s"
     clE = "E"
     clZ = "Z"
+    clSeqTrans = "e" ## pseudoasymmetric double bond (seqtrans)
+    clSeqCis = "z" ## pseudoasymmetric double bond (seqcis)
 
   CipLabels* = object
     atoms*: seq[CipLabel] ## one per atom: R, S, r, s or none
-    bonds*: seq[CipLabel] ## one per bond: E, Z or none
+    bonds*: seq[CipLabel] ## one per bond: E, Z, e, z or none
 
 func initCipLabels*(numAtoms, numBonds: int): CipLabels =
   CipLabels(atoms: newSeq[CipLabel](numAtoms), bonds: newSeq[CipLabel](numBonds))

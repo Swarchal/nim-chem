@@ -82,10 +82,15 @@ writeFile("acid.svg", m.toSvg(highlightAtoms = acidAtoms,
   each chiral atom in 2D. SD files are read record by record from a string,
   stream or file (`sdfRecords`, `readSdf`), keeping names and data items;
   unreadable records are reported rather than stopping the read.
-- **CIP labels**: `legacyCipLabels` gives R/S for stereocentres and E/Z
-  for stereo double bonds exactly as RDKit's default (legacy) stereo
-  perception does (`_CIPCode`, `STEREOE`/`STEREOZ`): an approximate,
-  Morgan-style CIP ranking that RDKit's chiral fingerprints rely on.
+- **CIP labels**: `cipLabels` gives R/S for stereocentres (r/s when
+  pseudoasymmetric) and E/Z for stereo double bonds by the full CIP
+  sequence rules (1a to 6, after Hanson et al. 2018, ported from RDKit's
+  `CIPLabeler`), with the same labels as RDKit's
+  `rdCIPLabeler.AssignCIPLabels`. `legacyCipLabels` gives exactly the
+  labels of RDKit's default (legacy) stereo perception (`_CIPCode`,
+  `STEREOE`/`STEREOZ`): an approximate, Morgan-style CIP ranking that
+  RDKit's chiral fingerprints rely on. The two differ on about 3% of
+  labels, e.g. sulfoxides and pseudoasymmetric centres.
 - **Explicit hydrogens**: the SMILES and molfile readers turn plain
   hydrogen atoms into H counts, as RDKit does (`removeHs = false` keeps
   them), so `[H]C` reads as `C`. Hydrogens that carry information stay:
@@ -145,7 +150,7 @@ writeFile("acid.svg", m.toSvg(highlightAtoms = acidAtoms,
 | `chem/aromaticity` | Kekulization, aromaticity perception |
 | `chem/canon` | canonical atom ranks, symmetry classes |
 | `chem/stereo` | stereo perception (`assignStereo`) |
-| `chem/ciplabels`, `chem/legacycip` | `CipLabel`; RDKit's legacy CIP ranking and R/S, E/Z labels |
+| `chem/ciplabels`, `chem/cip`, `chem/legacycip` | `CipLabel`; CIP labels by the full rules, and by RDKit's legacy ranking |
 | `chem/sanitization` | `sanitize`: kekulize, valence check, aromaticity, stereo |
 | `chem/query` | `Query` (atom/bond expression graphs), `toQuery` |
 | `chem/smarts` | SMARTS parser |
@@ -227,7 +232,11 @@ instruction.
 
 The CIP check reads the stereoisomers as RDKit's canonical SMILES and two
 randomised SMILES each (13,488 inputs): `legacyCipLabels` gives exactly
-RDKit's default labels on every one (33,432 R/S and E/Z labels).
+RDKit's default labels on every one (33,432 R/S and E/Z labels), and
+`cipLabels` exactly `rdCIPLabeler`'s (33,912 labels, including r/s and
+seqtrans) apart from the cage aminals, which have no N stereo here (see
+limitations). Labelling the 4,496 stereoisomers takes 0.58 s
+(`rdCIPLabeler` 0.71 s), or 0.15 s for the legacy labels.
 
 The SELFIES check compares with the reference `selfies` package (2.2) on
 the NCI molecules and stereoisomers: translating RDKit's Kekulé SMILES
@@ -297,8 +306,12 @@ drawing the laid-out molecules as SVG 0.4 s (RDKit 3.2 s).
   labels, so they match RDKit under its default (legacy) stereo
   perception, not with `SetUseLegacyStereoPerception(False)`.
 - **CIP labels**: the legacy labels are RDKit's approximation, not the
-  full CIP rules: some centres (e.g. some sulfoxides) get the opposite
-  label, and pseudoasymmetric centres (r/s) none.
+  full CIP rules: some centres (e.g. sulfoxides) get the opposite label,
+  and pseudoasymmetric centres (r/s) none. The exact labels follow
+  RDKit's reading of lone pairs on three-coordinate centres (after the
+  neighbours), and RDKit's labeller rather than the CIP validation suite
+  itself, which hasn't been run here; digraphs over 100,000 nodes are
+  given up (no label).
 - **Stereo scope**: tetrahedral centres and double-bond cis/trans only; no
   allenes, atropisomers or `@SP`/`@TB`/`@OH`/`@AL` (these raise
   `SmilesError`). Double bonds in rings smaller than 8 carry no stereo.

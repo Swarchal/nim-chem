@@ -11,7 +11,9 @@ For the NCI molecules and RDKit-enumerated stereoisomers of those with
 potential stereo, each written as RDKit's canonical SMILES and as two
 randomised SMILES, compares:
   * legacyCipLabels with RDKit's default (legacy) perception: atom
-    `_CIPCode` R/S and double-bond STEREOE/STEREOZ.
+    `_CIPCode` R/S and double-bond STEREOE/STEREOZ;
+  * cipLabels with RDKit's exact labeller, rdCIPLabeler.AssignCIPLabels
+    (atom and bond `_CIPCode`).
 """
 
 import os
@@ -20,6 +22,7 @@ import sys
 import time
 
 from rdkit import Chem, RDConfig, RDLogger
+from rdkit.Chem import rdCIPLabeler
 from rdkit.Chem.EnumerateStereoisomers import (
     EnumerateStereoisomers,
     StereoEnumerationOptions,
@@ -107,27 +110,69 @@ def rdkit_legacy_labels(molecule: Chem.Mol) -> dict[str, str]:
     return labels
 
 
+def rdkit_exact_labels(molecule: Chem.Mol) -> dict[str, str] | None:
+    """rdCIPLabeler's labels, or None if it gives up."""
+    try:
+        rdCIPLabeler.AssignCIPLabels(molecule)
+    except RuntimeError:
+        return None
+    labels = {}
+    for atom in molecule.GetAtoms():
+        if atom.HasProp("_CIPCode"):
+            labels[str(atom.GetIdx())] = atom.GetProp("_CIPCode")
+    for bond in molecule.GetBonds():
+        if bond.HasProp("_CIPCode"):
+            first, second = sorted((bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()))
+            labels[f"{first}-{second}"] = bond.GetProp("_CIPCode")
+    return labels
+
+
 def check(title: str, molecules: list[Chem.Mol]) -> None:
     smiles = input_smiles(molecules)
     start = time.perf_counter()
     rows = run_ours(smiles)
     ours_seconds = time.perf_counter() - start
     assert len(rows) == len(smiles)
-    counts = {"inputs": len(smiles), "errors": 0, "labels": 0, "differ": 0}
+    counts = {
+        "inputs": len(smiles),
+        "errors": 0,
+        "legacy labels": 0,
+        "legacy differ": 0,
+        "exact labels": 0,
+        "exact differ": 0,
+        "rdkit gave up": 0,
+    }
+    rdkit_seconds = 0.0
     failures = []
     for text, row in zip(smiles, rows):
         if len(row) > 1 and row[1] == "ERROR":
             counts["errors"] += 1
             failures.append(("error", text, row[2]))
             continue
-        ours = parse_labels(row[1] if len(row) > 1 else "")
-        theirs = rdkit_legacy_labels(Chem.MolFromSmiles(text))
-        counts["labels"] += len(theirs)
-        if ours != theirs:
-            counts["differ"] += 1
-            failures.append(("legacy", text, ours, theirs))
+        ours_legacy = parse_labels(row[1] if len(row) > 1 else "")
+        ours_exact = parse_labels(row[2] if len(row) > 2 else "")
+        molecule = Chem.MolFromSmiles(text)
+        theirs_legacy = rdkit_legacy_labels(molecule)
+        counts["legacy labels"] += len(theirs_legacy)
+        if ours_legacy != theirs_legacy:
+            counts["legacy differ"] += 1
+            failures.append(("legacy", text, ours_legacy, theirs_legacy))
+        start = time.perf_counter()
+        theirs_exact = rdkit_exact_labels(molecule)
+        rdkit_seconds += time.perf_counter() - start
+        if theirs_exact is None:
+            counts["rdkit gave up"] += 1
+            continue
+        counts["exact labels"] += len(theirs_exact)
+        if ours_exact != theirs_exact:
+            counts["exact differ"] += 1
+            failures.append(("exact", text, ours_exact, theirs_exact))
     print(f"== {title}")
-    print(counts, f"(ours {ours_seconds:.2f} s including process start)")
+    print(counts)
+    print(
+        f"ours (legacy and exact, with parsing and process start) {ours_seconds:.2f} s,"
+        f" rdCIPLabeler {rdkit_seconds:.2f} s"
+    )
     for failure in failures[:15]:
         print(*failure, sep="\t")
 

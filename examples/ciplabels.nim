@@ -1,5 +1,5 @@
 ## Print CIP labels for SMILES read from stdin, one molecule per line:
-##   input SMILES <tab> legacy labels
+##   input SMILES <tab> legacy labels <tab> exact labels
 ## where labels are space-separated `<atom>:<label>` items for atoms and
 ## `<atom>-<atom>:<label>` items for double bonds (atom indices in input
 ## order), or ERROR <tab> message.
@@ -24,6 +24,10 @@ for line in stdin.lines:
     continue
   try:
     let molecule = parseSmiles(smiles)
-    echo smiles, "\t", formatLabels(molecule, legacyCipLabels(molecule))
+    echo smiles,
+      "\t",
+      formatLabels(molecule, legacyCipLabels(molecule)),
+      "\t",
+      formatLabels(molecule, cipLabels(molecule))
   except ChemError as error:
     echo smiles, "\tERROR\t", error.msg.replace("\t", " ")
