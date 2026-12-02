@@ -1,12 +1,16 @@
 ## Drawing molecules as SVG: bonds (Kekulé form, with double bonds inside
 ## rings), wedge and hash bonds for tetrahedral stereo, crossed double
 ## bonds where cis/trans is unknown, atom labels (heteroatoms with their
-## hydrogens, charges, isotopes), element colours, highlighting, and grids
-## of molecules with legends. Molecules without 2D coordinates are laid out
+## hydrogens, charges, isotopes), element colours, highlighting, optional
+## CIP labels ((R), (S), (E), ...), and grids of molecules with legends. Molecules without 2D coordinates are laid out
 ## first (see `depict`); 3D coordinates are laid out afresh too.
 
-import std/[math, strutils, sequtils, unicode]
-import ./[mol, elements, valence, rings, aromaticity, geometry, depict, molfile]
+import std/[math, strutils, sequtils, unicode, algorithm]
+import
+  ./[
+    mol, elements, valence, rings, aromaticity, geometry, depict, molfile, ciplabels,
+    cip,
+  ]
 
 type
   DrawOptions* = object
@@ -19,6 +23,10 @@ type
     background* = "#ffffff" ## "" for transparent
     colorAtoms* = true ## element colours for labels and bonds
     highlightColor* = "#ff8080"
+    stereoLabels* = false
+      ## CIP labels (from `cipLabels`) beside stereocentres, (R) (S) (r)
+      ## (s), and double bonds, (E) (Z) (e) (z)
+    stereoLabelColor* = "#555555"
 
   Pt = tuple[x, y: float]
 
@@ -29,6 +37,7 @@ type
     wedges: seq[(int, BondWedge)]
     either: seq[bool]
     ringCentre: seq[(bool, Pt)] ## per bond: inside which ring (centre)
+    cip: CipLabels ## empty unless stereo labels are drawn
     bl, font, lw: float
 
 func `+`(a, b: Pt): Pt =
@@ -124,6 +133,8 @@ proc prepareDrawing(m: Mol, opts: DrawOptions, bl: float): Drawing =
   except ChemError:
     result.wedges = newSeqWith(k.numBonds, (-1, bwNone))
   result.either = unspecifiedStereoBonds(k)
+  if opts.stereoLabels:
+    result.cip = cipLabels(m)
   # which ring each ring double bond is drawn inside: the smallest, and
   # among equals one whose bonds are all double/aromatic-ish
   result.ringCentre = newSeq[(bool, Pt)](k.numBonds)
@@ -209,6 +220,69 @@ proc atomLabel(d: Drawing, i: int): Label =
       "start",
       "<tspan " & small & " dy=\"" & f(0.35 * font) & "\">:" & $a.atomMap & "</tspan>",
     )
+
+# ---------------------------------------------------------------------------
+# Stereo labels
+
+func openDirection(d: Drawing, i: int): Pt =
+  ## The direction from atom `i` into the widest gap between its bonds.
+  var angles: seq[float]
+  for nb in d.m.neighbors(i):
+    angles.add arctan2(d.pos[nb].y - d.pos[i].y, d.pos[nb].x - d.pos[i].x)
+  if angles.len == 0:
+    return (0.0, -1.0) # above
+  angles.sort()
+  var widestGap = -1.0
+  var bisector = 0.0
+  for k in 0 ..< angles.len:
+    let next =
+      if k + 1 < angles.len:
+        angles[k + 1]
+      else:
+        angles[0] + 2 * PI
+    if next - angles[k] > widestGap:
+      widestGap = next - angles[k]
+      bisector = (angles[k] + next) / 2
+  (cos(bisector), sin(bisector))
+
+func bondLabelSide(d: Drawing, bi: int): Pt =
+  ## Which side of a double bond to label: outside its ring, or away from
+  ## most of its substituents.
+  let bd = d.m.bonds[bi]
+  let middle = (d.pos[bd.a] + d.pos[bd.b]) * 0.5
+  let n = normal(d.pos[bd.b] - d.pos[bd.a])
+  var crowd = 0.0
+  if d.ringCentre[bi][0]:
+    let c = d.ringCentre[bi][1] - middle
+    crowd = c.x * n.x + c.y * n.y
+  else:
+    for (endAtom, other) in [(bd.a, bd.b), (bd.b, bd.a)]:
+      for nb in d.m.neighbors(endAtom):
+        if nb != other:
+          let v = d.pos[nb] - middle
+          crowd += v.x * n.x + v.y * n.y
+  if crowd > 0:
+    n * -1.0
+  else:
+    n
+
+func stereoAnnotations(d: Drawing): seq[(Pt, string)] =
+  ## Each CIP label to draw and where (its centre).
+  if d.cip.atoms.len == 0:
+    return
+  for i, label in d.cip.atoms:
+    if label != clNone:
+      let distance =
+        if d.labelled[i]:
+          0.8 * d.bl
+        else:
+          0.5 * d.bl
+      result.add (d.pos[i] + openDirection(d, i) * distance, "(" & $label & ")")
+  for bi, label in d.cip.bonds:
+    if label != clNone:
+      let bd = d.m.bonds[bi]
+      let middle = (d.pos[bd.a] + d.pos[bd.b]) * 0.5
+      result.add (middle + bondLabelSide(d, bi) * (0.5 * d.bl), "(" & $label & ")")
 
 # ---------------------------------------------------------------------------
 # Drawing
@@ -351,6 +425,10 @@ proc bounds(d: Drawing): (Pt, Pt) =
         0.0
     lo = (min(lo.x, p.x - r), min(lo.y, p.y - d.font * 0.7))
     hi = (max(hi.x, p.x + r), max(hi.y, p.y + d.font * 0.7))
+  for (p, text) in stereoAnnotations(d):
+    let halfWidth = 0.6 * 0.65 * d.font * float(text.len) / 2
+    lo = (min(lo.x, p.x - halfWidth), min(lo.y, p.y - d.font * 0.5))
+    hi = (max(hi.x, p.x + halfWidth), max(hi.y, p.y + d.font * 0.5))
   if d.pos.len == 0:
     return ((0.0, 0.0), (0.0, 0.0))
   (lo, hi)
@@ -411,6 +489,11 @@ proc drawBody(
       o.add "<text x=\"" & f(p.x + dx) & "\" y=\"" & f(p.y + d.font * 0.35) &
         "\" text-anchor=\"" & anchor & "\" fill=\"" & d.color(i, opts) & "\">" & content &
         "</text>\n"
+  let stereoFont = 0.65 * d.font
+  for (p, text) in stereoAnnotations(d):
+    o.add "<text x=\"" & f(p.x) & "\" y=\"" & f(p.y + stereoFont * 0.35) &
+      "\" text-anchor=\"middle\" font-size=\"" & f(stereoFont) & "\" fill=\"" &
+      opts.stereoLabelColor & "\">" & text & "</text>\n"
   (o, width, height)
 
 func svgHeader(w, h: float, opts: DrawOptions, font: float): string =

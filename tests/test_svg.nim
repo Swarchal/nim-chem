@@ -1,4 +1,4 @@
-import std/[unittest, strutils, xmlparser, xmltree, sequtils]
+import std/[unittest, strutils, xmlparser, xmltree, sequtils, algorithm]
 import chem
 
 proc parsed(svg: string): XmlNode =
@@ -95,3 +95,15 @@ suite "SVG drawing":
     let q = parseSmarts("[OX2H]")
     let svg = toSvgGrid(mols, highlights = mols.mapIt(it.substructMatch(q)))
     check count(parsed(svg), "circle") == 2
+
+suite "SVG stereo labels":
+  test "CIP labels only when asked for":
+    let m = parseSmiles("C[C@@H](O)/C=C/[C@H](O)Cl")
+    check texts(parsed(m.toSvg)).allIt(not it.startsWith("("))
+    let labelled = texts(parsed(m.toSvg(DrawOptions(stereoLabels: true))))
+    check labelled.filterIt(it.startsWith("(")).sorted == @["(E)", "(R)", "(R)"]
+    # pseudoasymmetric centres, in a grid too
+    let inositol = parseSmiles("O[C@H]1[C@H](O)[C@@H](O)[C@H](O)[C@@H](O)[C@@H]1O")
+    let grid =
+      texts(parsed(toSvgGrid([inositol], opts = DrawOptions(stereoLabels: true))))
+    check grid.countIt(it == "(r)") == 6

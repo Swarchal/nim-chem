@@ -28,6 +28,10 @@ writeFile("aspirin.svg", m.toSvg)                         # laid out and drawn
 let acidAtoms = m.substructMatch(acid)
 writeFile("acid.svg", m.toSvg(highlightAtoms = acidAtoms,
                               highlightBonds = m.bondsBetween(acidAtoms)))
+
+let ala = parseSmiles("N[C@@H](C)C(=O)O")
+echo ala.cipLabels.atoms[1]                               # S
+writeFile("ala.svg", ala.toSvg(DrawOptions(stereoLabels: true)))   # with (S)
 ```
 
 ![drawings](docs/example.svg)
@@ -134,7 +138,9 @@ writeFile("acid.svg", m.toSvg(highlightAtoms = acidAtoms,
   inside rings, wedge and hash bonds, crossed double bonds where cis/trans
   is unknown, labels with hydrogens, charges, isotopes and atom maps,
   element colours, highlighted atoms and bonds (e.g. a substructure match,
-  `bondsBetween`), and grids of molecules with legends. Plain SVG 1.1.
+  `bondsBetween`), CIP labels beside stereocentres and double bonds
+  (`DrawOptions(stereoLabels: true)`), and grids of molecules with
+  legends. Plain SVG 1.1.
 - **Graph API**: build molecules with `addAtom`/`addBond`, `renumberAtoms`
   (stereo-preserving), connected components.
 
