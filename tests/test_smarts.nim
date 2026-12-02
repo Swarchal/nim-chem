@@ -1,4 +1,4 @@
-import std/[unittest, random, algorithm, sequtils, strutils]
+import std/[unittest, random, sequtils]
 import chem
 import ./helpers
 
