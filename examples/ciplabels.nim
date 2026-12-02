@@ -1,5 +1,5 @@
 ## Print CIP labels for SMILES read from stdin, one molecule per line:
-##   input SMILES <tab> legacy labels <tab> exact labels
+##  | input SMILES | legacy labels | exact labels |
 ## where labels are space-separated `<atom>:<label>` items for atoms and
 ## `<atom>-<atom>:<label>` items for double bonds (atom indices in input
 ## order), or ERROR <tab> message.

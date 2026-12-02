@@ -32,6 +32,10 @@ writeFile("acid.svg", m.toSvg(highlightAtoms = acidAtoms,
 let ala = parseSmiles("N[C@@H](C)C(=O)O")
 echo ala.cipLabels.atoms[1]                               # S
 writeFile("ala.svg", ala.toSvg(DrawOptions(stereoLabels: true)))   # with (S)
+
+let salt = parseSmiles("[Na+].[O-]C(=O)c1ccccc1OC(C)=O")
+echo salt.largestFragment.uncharge.toSmiles               # CC(=O)Oc1ccccc1C(=O)O
+echo m.murckoScaffold.toSmiles                            # c1ccccc1
 ```
 
 ![drawings](docs/example.svg)
@@ -95,6 +99,17 @@ writeFile("ala.svg", ala.toSvg(DrawOptions(stereoLabels: true)))   # with (S)
   `STEREOE`/`STEREOZ`): an approximate, Morgan-style CIP ranking that
   RDKit's chiral fingerprints rely on. The two differ on about 3% of
   labels, e.g. sulfoxides and pseudoasymmetric centres.
+- **Clean-up** (as RDKit's `rdMolStandardize`): split into fragments
+  (`fragments`, `fragmentAtoms`), keep the largest (`largestFragment`,
+  optionally preferring organic fragments), remove RDKit's default salts
+  and solvents (`removeFragments`, or your own SMARTS list), neutralise
+  charges (`uncharge`, RDKit's `Uncharger`: acids protonated and amines
+  deprotonated, but zwitterions with a quaternary N and charge-separated
+  groups such as nitro kept), and drop isotopes or stereo
+  (`removeIsotopes`, `removeStereo`).
+- **Murcko scaffolds** (`murckoScaffold`, as RDKit's `GetScaffoldForMol`):
+  rings, linkers and the atoms double-bonded to them; with
+  `generic = true`, all carbon and single bonds (`MakeScaffoldGeneric`).
 - **Explicit hydrogens**: the SMILES and molfile readers turn plain
   hydrogen atoms into H counts, as RDKit does (`removeHs = false` keeps
   them), so `[H]C` reads as `C`. Hydrogens that carry information stay:
@@ -157,6 +172,8 @@ writeFile("ala.svg", ala.toSvg(DrawOptions(stereoLabels: true)))   # with (S)
 | `chem/canon` | canonical atom ranks, symmetry classes |
 | `chem/stereo` | stereo perception (`assignStereo`) |
 | `chem/ciplabels`, `chem/cip`, `chem/legacycip` | `CipLabel`; CIP labels by the full rules, and by RDKit's legacy ranking |
+| `chem/standardize` | fragments, largest fragment, salt removal, uncharging, isotope and stereo removal |
+| `chem/scaffolds` | Murcko scaffolds |
 | `chem/sanitization` | `sanitize`: kekulize, valence check, aromaticity, stereo |
 | `chem/query` | `Query` (atom/bond expression graphs), `toQuery` |
 | `chem/smarts` | SMARTS parser |
@@ -183,6 +200,7 @@ python tools/rdkit_smarts_check.py   # substructure search against RDKit
 python tools/rdkit_molfile_check.py  # molfile / SD file I/O against RDKit
 python tools/rdkit_fingerprint_check.py  # Morgan fingerprints against RDKit
 uv run tools/rdkit_cip_check.py      # CIP labels against RDKit
+uv run tools/rdkit_standardize_check.py  # clean-up and scaffolds against RDKit
 python tools/rdkit_selfies_check.py   # SELFIES against the selfies package
 python tools/rdkit_descriptor_check.py  # descriptors against RDKit
 python tools/rdkit_depict_check.py   # 2D layouts against RDKit (--sheet FILE.html to compare by eye)
@@ -243,6 +261,20 @@ RDKit's default labels on every one (33,432 R/S and E/Z labels), and
 seqtrans) apart from the cage aminals, which have no N stereo here (see
 limitations). Labelling the 4,496 stereoisomers takes 0.58 s
 (`rdCIPLabeler` 0.71 s), or 0.15 s for the legacy labels.
+
+The clean-up check runs every clean-up function and both scaffolds on the
+NCI molecules, the same mixed with common counter-ions and solvents and
+with each other, charged forms (acids deprotonated and amines protonated,
+alone and with counter-ions, plus zwitterions and other salts), isotope
+labelled molecules and stereoisomers, each as RDKit's canonical SMILES and
+one randomised SMILES (55,648 inputs). The results are exactly RDKit's
+(`LargestFragmentChooser`, `FragmentRemover`, `Uncharger`, `IsotopeParent`
+and `StereoParent` without clean-up, `GetScaffoldForMol`,
+`MakeScaffoldGeneric`) apart from the cage aminals (12 inputs) and the
+generic scaffolds of 24 inputs with a two-coordinate `[I]` (see
+limitations).
+All eight results for the NCI set take 4.1 s, including reading and
+writing SMILES; RDKit takes about 2 s for each.
 
 The SELFIES check compares with the reference `selfies` package (2.2) on
 the NCI molecules and stereoisomers: translating RDKit's Kekulé SMILES
@@ -318,6 +350,18 @@ drawing the laid-out molecules as SVG 0.4 s (RDKit 3.2 s).
   neighbours), and RDKit's labeller rather than the CIP validation suite
   itself, which hasn't been run here; digraphs over 100,000 nodes are
   given up (no label).
+- **Clean-up scope**: no RDKit `Cleanup`, `Normalizer`, `Reionizer`,
+  metal disconnection or tautomer canonicalisation, so RDKit's
+  `FragmentParent`, `ChargeParent` and similar (which run `Cleanup` first)
+  can give different results on molecules those steps change. `uncharge`
+  chooses which anions to protonate by our canonical ranks where RDKit
+  uses its own (no difference was found in the check). As in RDKit, it
+  neutralises cations in atom order, so with several equivalent cations
+  and too few anions the one neutralised depends on atom order. The
+  largest-fragment tie-break compares our canonical SMILES, not RDKit's.
+  There are no radicals, so where RDKit's generic scaffold keeps a
+  radical from a bracket atom such as `[I]` (`[CH]`), ours has the full
+  H count.
 - **Stereo scope**: tetrahedral centres and double-bond cis/trans only; no
   allenes, atropisomers or `@SP`/`@TB`/`@OH`/`@AL` (these raise
   `SmilesError`). Double bonds in rings smaller than 8 carry no stereo.
