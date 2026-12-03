@@ -9,8 +9,8 @@
 ## - `removeIsotopes` and `removeStereo` are `IsotopeParent` and
 ##   `StereoParent` without RDKit's `Cleanup` step (`skipStandardize`).
 ##
-## RDKit's normalisation, reionisation, metal disconnection and tautomer
-## steps are not included.
+## RDKit's normalisation, reionisation, metal disconnection, `Cleanup` and
+## the parent functions that use it are in `molstandardize`.
 
 import std/[algorithm, sequtils]
 import ./[mol, valence, rings, canon, query, smarts, substruct]

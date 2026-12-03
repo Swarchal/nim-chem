@@ -21,7 +21,15 @@ For each input, our output (read back by RDKit) is compared with:
   * FragmentRemover().remove;
   * Uncharger().uncharge;
   * IsotopeParent and StereoParent with skipStandardize=True;
-  * MurckoScaffold.GetScaffoldForMol and MakeScaffoldGeneric of it.
+  * MurckoScaffold.GetScaffoldForMol and MakeScaffoldGeneric of it;
+  * NormalizeInPlace, ReionizeInPlace, MetalDisconnector().Disconnect and
+    Cleanup;
+  * FragmentParent, ChargeParent, IsotopeParent and StereoParent.
+
+Further input sets exercise those: NCI molecules with an acidic group
+ionised (for the reionizer), with a metal bonded to them, charge-separated
+and other forms the normalization rules change, and lone metal and
+chlorine atoms.
 """
 
 import os
@@ -29,6 +37,7 @@ import random
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 
 from rdkit import Chem, RDConfig, RDLogger
 from rdkit.Chem.EnumerateStereoisomers import (
@@ -42,17 +51,6 @@ RDLogger.DisableLog("rdApp.*")
 N_RANDOM = 1
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXECUTABLE = os.path.join(ROOT, "examples", "standardize")
-
-COLUMNS = [
-    "largest fragment",
-    "largest organic fragment",
-    "remove fragments",
-    "uncharge",
-    "isotope parent",
-    "stereo parent",
-    "murcko scaffold",
-    "generic scaffold",
-]
 
 COUNTER_IONS_AND_SOLVENTS = [
     "[Na+]",
@@ -269,6 +267,189 @@ def stereoisomers(molecules: list[Chem.Mol], per_molecule: int = 2) -> list[Chem
     return from_smiles_list(result)
 
 
+ACID_PATTERNS = [
+    Chem.MolFromSmarts(acid)
+    for acid in [
+        "OS(=O)(=O)[OH]",
+        "[!O]S(=O)(=O)[OH]",
+        "O[SD3](=O)[OH]",
+        "[!O][SD3](=O)[OH]",
+        "OP(=O)([OH])[OH]",
+        "[!O]P(=O)([OH])[OH]",
+        "C(=O)[OH]",
+        "c[SH]",
+        "OP(=O)([O-])[OH]",
+        "[!O]P(=O)([O-])[OH]",
+        "O=C2c1ccccc1C(=O)[NH]2",
+        "C(=O)O[OH]",
+        "O=N(O)[CH]",
+        "S(=O)(=O)[NH2]",
+        "OB([OH])[OH]",
+        "[!O]B([OH])[OH]",
+        "c[OH]",
+        "C[SH]",
+        "OB([O-])[OH]",
+        "[!O]B([O-])[OH]",
+        "C1=CC=C[CH2]1",
+        "C(=O)[NH2]",
+        "c1cnc[nH]1",
+        "[CX4][OH]",
+        "O=C([!O])[C!H0+0]",
+        "OC(=O)[C!H0+0]",
+        "C#[CH]",
+        "CS(=O)(=O)[C!H0+0]",
+        "C[SD3](=O)[C!H0+0]",
+        "[CX4][NH2]",
+        "c[CX4H2]",
+        "[CX3]=[CX3!H0+0]",
+        "[CX4!H0+0]",
+    ]
+]
+
+
+def ionised_forms(
+    molecules: list[Chem.Mol], generator: random.Random
+) -> list[Chem.Mol]:
+    """Molecules with one acidic H removed (any of the reionizer's acid
+    groups, often not the most acidic one), some with a lone metal or
+    chlorine atom."""
+    result = []
+    for molecule in molecules:
+        sites = set()
+        for pattern in ACID_PATTERNS:
+            for match in molecule.GetSubstructMatches(pattern):
+                sites.add(match[-1])
+        if not sites:
+            continue
+        edited = Chem.RWMol(molecule)
+        atom = edited.GetAtomWithIdx(generator.choice(sorted(sites)))
+        set_charge(atom, atom.GetFormalCharge() - 1, -1)
+        try:
+            Chem.SanitizeMol(edited)
+        except Exception:
+            continue
+        smiles = Chem.MolToSmiles(edited)
+        result.append(smiles)
+        if generator.random() < 0.3:
+            extra = generator.choice(["[Na]", "[K]", "[Li]", "[Mg]", "[Ca]", "[Cl]"])
+            result.append(smiles + "." + extra)
+    return from_smiles_list(result + REIONIZER_HAND_PICKED)
+
+
+REIONIZER_HAND_PICKED = [
+    "CC(=O)O.[O-]c1ccccc1",
+    "OS(=O)(=O)c1ccccc1.CC(=O)[O-]",
+    "OC(=O)CC(=O)[O-]",
+    "[O-]C(=O)c1ccccc1O",
+    "CC(=O)O.[Na]",
+    "CC(=O)O.CC(=O)O.[Ca]",
+    "OC(=O)c1ccccc1.[Cl].[Na+]",
+    "[Na].[Cl]",
+    "[O-]c1ccccc1C(=O)O",
+    "C[N-]S(=O)(=O)c1ccccc1.OC(=O)C",
+]
+
+METALS = [
+    "Na",
+    "K",
+    "Li",
+    "Mg",
+    "Ca",
+    "Zn",
+    "Cu",
+    "Fe",
+    "Al",
+    "Sn",
+    "Hg",
+    "Pt",
+    "Pd",
+    "Co",
+    "Ni",
+    "Ti",
+    "Ag",
+    "Bi",
+    "Pb",
+    "Mn",
+    "Cr",
+]
+HETEROATOM_WITH_H = Chem.MolFromSmarts("[N,O,S;!H0;+0]")
+CARBON_WITH_H = Chem.MolFromSmarts("[C;!H0;+0]")
+
+
+def metal_complexes(
+    molecules: list[Chem.Mol], generator: random.Random
+) -> list[Chem.Mol]:
+    """Molecules with a metal atom bonded in place of an H on a heteroatom
+    (or sometimes a carbon), plus some hand-picked organometallics."""
+    result = []
+    for molecule in molecules:
+        pattern = CARBON_WITH_H if generator.random() < 0.3 else HETEROATOM_WITH_H
+        sites = [match[0] for match in molecule.GetSubstructMatches(pattern)]
+        if not sites:
+            continue
+        edited = Chem.RWMol(molecule)
+        site = generator.choice(sites)
+        atom = edited.GetAtomWithIdx(site)
+        set_charge(atom, atom.GetFormalCharge(), -1)
+        metal = edited.AddAtom(Chem.Atom(generator.choice(METALS)))
+        edited.AddBond(site, metal, Chem.BondType.SINGLE)
+        try:
+            Chem.SanitizeMol(edited)
+        except Exception:
+            continue
+        result.append(Chem.MolToSmiles(edited))
+    return from_smiles_list(result + METAL_HAND_PICKED)
+
+
+METAL_HAND_PICKED = [
+    "CC(=O)O[Na]",
+    "C[Mg]Br",
+    "CCCC[Li]",
+    "[Na]OC(=O)c1ccccc1",
+    "CC(=O)O[Zn]OC(C)=O",
+    "N[Pt](N)(Cl)Cl",
+    "Cl[Cu]",
+    "C[Hg]SC",
+    "C[Sn](C)(C)Cl",
+    "O=C1O[Cu]OC1=O",
+    "[Na]Cl",
+    "C=C[Al](C)C",
+    "O=C=[Fe](=C=O)(=C=O)(=C=O)=C=O",
+    "[Fe]c1ccccc1",
+    "C[Fe]C",
+    "CC(=O)C=C(C)O[Cu]OC(C)=CC(C)=O",
+    "c1ccc(cc1)P(c1ccccc1)(c1ccccc1)[Pd]Cl",
+    "[Ti](Cl)(Cl)(Cl)Cl",
+    "[O-][Mn](=O)(=O)=O.[K+]",
+]
+
+NORMALIZER_HAND_PICKED = [
+    "CS(C)=O",
+    "C[S+2]([O-])([O-])C",
+    "C[P+]([O-])([O-])[O-]",
+    "CC(N)=[NH2+]",
+    "C[C+](N)N",
+    "C[P+](C)(N)N",
+    "CNNC[N+]#N",
+    "C[N+](C)=C(C)[O-]",
+    "[O-]c1cccc[n+]1C",
+    "C[N+](C)=CC=C[O-]",
+    "NC=[N+](C)C",
+    "NC=CC=[N+](C)C",
+    "CC=CC=[O+]C",
+    "Nc1cc[n+](C)cc1",
+    "[nH]1ccc(=[N+](C)C)cc1",
+    "C[C+]=[N-]",
+    "CN=[N+]=[N-]",
+    "C=[N+]=[N-]",
+    "[O-][n+]1ccccc1",
+    "C[N+]([O-])=O",
+    "O=[N+]([O-])c1ccccc1",
+    "C[S+]([O-])c1ccccc1",
+    "OC(=O)C[N+](C)=CC=C[O-]",
+]
+
+
 def input_smiles(molecules: list[Chem.Mol]) -> list[str]:
     """Canonical and randomised SMILES of every molecule."""
     smiles = []
@@ -322,27 +503,56 @@ def generic_scaffold(molecule: Chem.Mol) -> Chem.Mol:
     return MurckoScaffold.MakeScaffoldGeneric(scaffold)
 
 
-RDKIT_FUNCTIONS = [
-    LARGEST.choose,
-    LARGEST_ORGANIC.choose,
-    FRAGMENT_REMOVER.remove,
-    UNCHARGER.uncharge,
-    isotope_parent,
-    stereo_parent,
-    MurckoScaffold.GetScaffoldForMol,
-    generic_scaffold,
+def normalize(molecule: Chem.Mol) -> Chem.Mol:
+    rdMolStandardize.NormalizeInPlace(molecule)
+    return molecule
+
+
+def reionize(molecule: Chem.Mol) -> Chem.Mol:
+    rdMolStandardize.ReionizeInPlace(molecule)
+    return molecule
+
+
+METAL_DISCONNECTOR = rdMolStandardize.MetalDisconnector()
+
+# each output column of examples/standardize, in order, with the RDKit
+# function it is compared with
+COLUMNS: list[tuple[str, Callable[[Chem.Mol], Chem.Mol]]] = [
+    ("largest fragment", LARGEST.choose),
+    ("largest organic fragment", LARGEST_ORGANIC.choose),
+    ("remove fragments", FRAGMENT_REMOVER.remove),
+    ("uncharge", UNCHARGER.uncharge),
+    ("isotope parent", isotope_parent),
+    ("stereo parent", stereo_parent),
+    ("murcko scaffold", MurckoScaffold.GetScaffoldForMol),
+    ("generic scaffold", generic_scaffold),
+    ("normalize", normalize),
+    ("reionize", reionize),
+    ("disconnect metals", METAL_DISCONNECTOR.Disconnect),
+    ("cleanup", rdMolStandardize.Cleanup),
+    ("fragment parent", rdMolStandardize.FragmentParent),
+    ("charge parent", rdMolStandardize.ChargeParent),
+    ("isotope parent (cleanup)", rdMolStandardize.IsotopeParent),
+    ("stereo parent (cleanup)", rdMolStandardize.StereoParent),
 ]
+COLUMN_NAMES = [name for name, _ in COLUMNS]
 
 
 def rdkit_results(molecule: Chem.Mol, timings: dict[str, float]) -> list[str | None]:
     """RDKit's result for each column, as normalised SMILES (None if RDKit
     failed)."""
     results = []
-    for column, function in zip(COLUMNS, RDKIT_FUNCTIONS):
+    for column, function in COLUMNS:
         start = time.perf_counter()
         try:
             output = function(Chem.Mol(molecule))
-            results.append(normalised(Chem.MolToSmiles(output)))
+            # RDKit's writer uses cached H counts, which some functions
+            # leave stale, and writes e.g. an N with no H and no radical
+            # left by a removed metal as a plain N (read back as NH): refresh
+            # the counts and write them all, so the SMILES is the molecule
+            # RDKit holds
+            output.UpdatePropertyCache(strict=False)
+            results.append(normalised(Chem.MolToSmiles(output, allHsExplicit=True)))
         except Exception:
             results.append(None)
         timings[column] = timings.get(column, 0.0) + time.perf_counter() - start
@@ -355,9 +565,10 @@ def check(title: str, molecules: list[Chem.Mol]) -> None:
     rows = run_ours(smiles)
     ours_seconds = time.perf_counter() - start
     assert len(rows) == len(smiles)
-    differences = {column: 0 for column in COLUMNS}
+    differences = {column: 0 for column in COLUMN_NAMES}
     errors = 0
     rdkit_failures = 0
+    rdkit_invalid = 0
     timings: dict[str, float] = {}
     failures = []
     for text, row in zip(smiles, rows):
@@ -366,9 +577,16 @@ def check(title: str, molecules: list[Chem.Mol]) -> None:
             failures.append(("error", text, row[2]))
             continue
         theirs = rdkit_results(Chem.MolFromSmiles(text), timings)
-        for column, ours, expected in zip(COLUMNS, row[1:], theirs):
+        for column, ours, expected in zip(COLUMN_NAMES, row[1:], theirs):
             if expected is None:
                 rdkit_failures += 1
+                continue
+            if expected.startswith("unsanitized:") and not normalised(ours).startswith(
+                "unsanitized:"
+            ):
+                # RDKit's result isn't a valid molecule (e.g. Uncharger
+                # protonating an aromatic C- so the ring can't be kekulized)
+                rdkit_invalid += 1
                 continue
             if normalised(ours) != expected:
                 differences[column] += 1
@@ -377,13 +595,18 @@ def check(title: str, molecules: list[Chem.Mol]) -> None:
     print("differences:", differences)
     if rdkit_failures:
         print("results RDKit failed to give:", rdkit_failures)
+    if rdkit_invalid:
+        print("RDKit results that are not valid molecules:", rdkit_invalid)
     rdkit_seconds = ", ".join(
         f"{column} {seconds:.2f} s" for column, seconds in timings.items()
     )
     print(f"ours (all columns, with parsing and writing) {ours_seconds:.2f} s")
     print(f"RDKit: {rdkit_seconds}")
-    for failure in failures[:15]:
-        print(*failure, sep="\t")
+    shown: dict[str, int] = {}
+    for failure in failures:
+        shown[failure[0]] = shown.get(failure[0], 0) + 1
+        if shown[failure[0]] <= 5:
+            print(*failure, sep="\t")
 
 
 def main() -> None:
@@ -398,6 +621,9 @@ def main() -> None:
     check("NCI set", molecules)
     check("mixtures", mixtures(molecules, generator))
     check("charged forms", charged_forms(molecules, generator))
+    check("ionised acids", ionised_forms(molecules, generator))
+    check("metal complexes", metal_complexes(molecules, generator))
+    check("normalizer cases", from_smiles_list(NORMALIZER_HAND_PICKED))
     check("isotopes", isotope_forms(molecules, generator))
     check("stereoisomers", stereoisomers(molecules))
 

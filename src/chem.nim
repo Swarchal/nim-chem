@@ -11,7 +11,7 @@ import
     elements, mol, valence, rings, aromaticity, canon, stereo, sanitization,
     descriptors, qed, query, smarts, substruct, geometry, hydrogens, molfile, sdf,
     bitvect, fingerprints, selfies, depict, svg, ciplabels, legacycip, cip, standardize,
-    scaffolds,
+    scaffolds, reactions, molstandardize,
   ]
 import chem/smiles/[parser, writer]
 
@@ -19,7 +19,7 @@ export
   elements, mol, valence, rings, aromaticity, canon, stereo, sanitization, descriptors,
   qed, query, smarts, substruct, geometry, hydrogens, molfile, sdf, bitvect,
   fingerprints, selfies, depict, svg, ciplabels, legacycip, cip, standardize, scaffolds,
-  parser, writer
+  reactions, molstandardize, parser, writer
 
 proc canonicalSmiles*(smiles: string): string =
   ## Convenience: parse a SMILES string and write it back canonically.

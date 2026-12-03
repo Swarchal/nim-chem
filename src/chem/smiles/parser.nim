@@ -4,7 +4,7 @@
 ## and `@TH1`/`@TH2`, H count, charge, atom map), bonds `- = # $ : / \`,
 ## branches, ring closures (`0-9`, `%nn`) and `.` disconnections.
 
-import std/[strutils, tables, sequtils]
+import std/[strutils, tables, sequtils, algorithm]
 import ../[mol, elements, valence, rings, sanitization, hydrogens]
 import ./[chirality, directions]
 
@@ -25,6 +25,17 @@ type
     marks: seq[Dir] ## per bond, as written from `bond.a`
     bondPos: seq[int] ## per bond: input position (for errors)
     atomPos: seq[int] ## per atom: input position (for errors)
+    closures: seq[RingBond] ## closed ring bonds, added after the others
+
+  RingBond = object
+    ## A ring-closure bond. As in RDKit, these are added after all other
+    ## bonds, by ring-closure number (in the order they close for a reused
+    ## number), so bond and neighbour order match RDKit's.
+    a, b: int ## `a` is the atom its `/` `\` mark (if any) was written on
+    order: BondOrder
+    dir: Dir
+    pos: int
+    number: int ## the ring-closure number
 
 proc fail(p: Parser, msg: string, pos = -1) {.noreturn.} =
   let at = if pos >= 0: pos else: p.i
@@ -309,10 +320,14 @@ proc parseSmiles*(s: string, sanitize = true, removeHs = true): Mol =
         if r.dir != dNone and pendingDir != dNone and r.dir == pendingDir:
           p.fail("conflicting ring closure bond directions", pos)
         # store the bond in the direction its / or \ mark was written
-        if r.dir != dNone or pendingDir == dNone:
-          p.connect(r.atom, prev, order, r.dir, pos)
-        else:
-          p.connect(prev, r.atom, order, pendingDir, pos)
+        let (a, b, dir) =
+          if r.dir != dNone or pendingDir == dNone:
+            (r.atom, prev, r.dir)
+          else:
+            (prev, r.atom, pendingDir)
+        p.closures.add RingBond(
+          a: a, b: b, order: order, dir: dir, pos: pos, number: num
+        )
         p.nbrOrder[r.atom][r.slot] = prev
         p.nbrOrder[prev].add r.atom
       else:
@@ -346,6 +361,8 @@ proc parseSmiles*(s: string, sanitize = true, removeHs = true): Mol =
     p.fail("unclosed branch '('")
   for num in p.openRings.keys:
     p.fail("unclosed ring bond " & $num)
+  for ringBond in p.closures.sortedByIt(it.number):
+    p.connect(ringBond.a, ringBond.b, ringBond.order, ringBond.dir, ringBond.pos)
 
   resolveImplicitOrders(p.m)
   p.assignDoubleBondStereo()

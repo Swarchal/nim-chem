@@ -66,15 +66,7 @@ func computeProps(m: Mol, needs: set[QueryNeeds]): MolProps =
         if result.minRing[a] == 0 or ring.len < result.minRing[a]:
           result.minRing[a] = ring.len
   if qnValence in needs:
-    # aromatic bonds have no integer order; count them in a Kekulé form
-    var k = m
-    try:
-      kekulize(k)
-    except ChemError:
-      k = m
-    result.valence = newSeq[int](n)
-    for i in 0 ..< n:
-      result.valence[i] = totalValence(k, i)
+    result.valence = kekuleValences(m)
 
 func prepare*(m: sink Mol, needs = {QueryNeeds.low .. QueryNeeds.high}): PreparedMol =
   ## `m` with the properties queries use computed once: by default all of
@@ -183,29 +175,36 @@ func bondMatches(t: Target, e: Expr[BondPrim], bi: int): bool =
     e.args.anyIt(bondMatches(t, it, bi))
 
 proc initMatcher(q: ptr Query, nTarget: int, useChirality: bool): Matcher =
-  ## Search order: breadth-first from atom 0 through each component, so
-  ## every atom but a component's first has an already-placed neighbour.
-  ## `q` must outlive the matcher.
+  ## Search order, as in RDKit's VF2 matcher (so the first match found is
+  ## RDKit's): next comes the lowest-numbered query atom bonded to one
+  ## already placed, or if there is none the lowest-numbered atom left.
+  ## An atom's candidates are the neighbours of the image of its parent:
+  ## its first placed neighbour, in its own neighbour order. `q` must
+  ## outlive the matcher.
+  let n = q[].numAtoms
   result.q = q
-  result.parent = newSeqWith(q[].numAtoms, -1)
-  result.map = newSeqWith(q[].numAtoms, -1)
+  result.parent = newSeqWith(n, -1)
+  result.map = newSeqWith(n, -1)
   result.used = newSeq[bool](nTarget)
   result.useChirality = useChirality
-  var seen = newSeq[bool](q[].numAtoms)
-  for root in 0 ..< q[].numAtoms:
-    if seen[root]:
-      continue
-    seen[root] = true
-    var head = result.order.len
-    result.order.add root
-    while head < result.order.len:
-      let a = result.order[head]
-      inc head
-      for (nb, _) in q.adj[a]:
-        if not seen[nb]:
-          seen[nb] = true
-          result.parent[nb] = a
-          result.order.add nb
+  var placed = newSeq[bool](n)
+  var bondedToPlaced = newSeq[bool](n)
+  for step in 0 ..< n:
+    var next = -1
+    for atom in 0 ..< n:
+      if not placed[atom] and bondedToPlaced[atom]:
+        next = atom
+        break
+    if next < 0:
+      next = placed.find(false)
+    for (neighbour, _) in q.adj[next]:
+      if placed[neighbour]:
+        result.parent[next] = neighbour
+        break
+    placed[next] = true
+    result.order.add next
+    for (neighbour, _) in q.adj[next]:
+      bondedToPlaced[neighbour] = true
 
 proc stereoMatches(mt: Matcher, t: Target): bool =
   ## Every query atom with `@`/`@@` maps to a target atom with the same

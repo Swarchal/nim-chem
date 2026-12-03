@@ -35,6 +35,8 @@ writeFile("ala.svg", ala.toSvg(DrawOptions(stereoLabels: true)))   # with (S)
 
 let salt = parseSmiles("[Na+].[O-]C(=O)c1ccccc1OC(C)=O")
 echo salt.largestFragment.uncharge.toSmiles               # CC(=O)Oc1ccccc1C(=O)O
+echo parseSmiles("CC(=O)O[Na]").cleanup.toSmiles          # CC([O-])=O.[Na+]
+echo parseSmiles("Oc1ccccc1C(=O)O[Na]").chargeParent.toSmiles  # O=C(O)c1ccccc1O
 echo m.murckoScaffold.toSmiles                            # c1ccccc1
 ```
 
@@ -69,9 +71,11 @@ echo m.murckoScaffold.toSmiles                            # c1ccccc1
   `$(...)`, the `! & , ;` operators, bond primitives `- = # $ : ~ @ / \`)
   and backtracking subgraph matching (`substructMatches`,
   `substructMatch`, `hasSubstructMatch`), with RDKit's semantics: matches
-  are uniquified by atom set by default, and `useChirality` also checks
-  tetrahedral and cis/trans stereo. A molecule can be used as the query
-  (`toQuery`), matching elements, aromaticity, charges and bond orders.
+  are uniquified by atom set by default and found in RDKit's order (so
+  `substructMatch` gives RDKit's `GetSubstructMatch`), and `useChirality`
+  also checks tetrahedral and cis/trans stereo. A molecule can be used as
+  the query (`toQuery`), matching elements, aromaticity, charges and bond
+  orders.
 - **Stereochemistry**: tetrahedral centres (`@`/`@@`, including sulfoxides,
   phosphines and bridgehead/aziridine N) and double-bond E/Z, stored as
   cis/trans on the double bond rather than as `/` `\` marks. Parsing removes
@@ -106,7 +110,16 @@ echo m.murckoScaffold.toSmiles                            # c1ccccc1
   charges (`uncharge`, RDKit's `Uncharger`: acids protonated and amines
   deprotonated, but zwitterions with a quaternary N and charge-separated
   groups such as nitro kept), and drop isotopes or stereo
-  (`removeIsotopes`, `removeStereo`).
+  (`removeIsotopes`, `removeStereo`). RDKit's `Cleanup` (`cleanup`) and
+  its steps: breaking bonds to metals (`disconnectMetals`), its
+  normalization rules for charge-separated and other groups (`normalize`,
+  e.g. sulfoxides to `[S+][O-]`, or your own rules as reaction SMARTS),
+  and moving charges to the most acidic groups (`reionize`); with the
+  parents built on it (`fragmentParent`, `chargeParent`, `isotopeParent`,
+  `stereoParent`) and `standardizeSmiles`.
+- **Reaction SMARTS transforms** (`parseTransform`, `applyTransform`):
+  single-reactant rules applied in place at the first match, as RDKit's
+  `RunReactantInPlace`.
 - **Murcko scaffolds** (`murckoScaffold`, as RDKit's `GetScaffoldForMol`):
   rings, linkers and the atoms double-bonded to them; with
   `generic = true`, all carbon and single bonds (`MakeScaffoldGeneric`).
@@ -173,6 +186,8 @@ echo m.murckoScaffold.toSmiles                            # c1ccccc1
 | `chem/stereo` | stereo perception (`assignStereo`) |
 | `chem/ciplabels`, `chem/cip`, `chem/legacycip` | `CipLabel`; CIP labels by the full rules, and by RDKit's legacy ranking |
 | `chem/standardize` | fragments, largest fragment, salt removal, uncharging, isotope and stereo removal |
+| `chem/molstandardize` | normalization, reionization, metal disconnection, `cleanup`, parents |
+| `chem/reactions` | reaction SMARTS transforms applied in place |
 | `chem/scaffolds` | Murcko scaffolds |
 | `chem/sanitization` | `sanitize`: kekulize, valence check, aromaticity, stereo |
 | `chem/query` | `Query` (atom/bond expression graphs), `toQuery` |
@@ -200,7 +215,7 @@ python tools/rdkit_smarts_check.py   # substructure search against RDKit
 python tools/rdkit_molfile_check.py  # molfile / SD file I/O against RDKit
 python tools/rdkit_fingerprint_check.py  # Morgan fingerprints against RDKit
 uv run tools/rdkit_cip_check.py      # CIP labels against RDKit
-uv run tools/rdkit_standardize_check.py  # clean-up and scaffolds against RDKit
+uv run tools/rdkit_standardize_check.py  # clean-up, cleanup parents, scaffolds
 python tools/rdkit_selfies_check.py   # SELFIES against the selfies package
 python tools/rdkit_descriptor_check.py  # descriptors against RDKit
 python tools/rdkit_depict_check.py   # 2D layouts against RDKit (--sheet FILE.html to compare by eye)
@@ -262,19 +277,29 @@ seqtrans) apart from the cage aminals, which have no N stereo here (see
 limitations). Labelling the 4,496 stereoisomers takes 0.58 s
 (`rdCIPLabeler` 0.71 s), or 0.15 s for the legacy labels.
 
-The clean-up check runs every clean-up function and both scaffolds on the
-NCI molecules, the same mixed with common counter-ions and solvents and
-with each other, charged forms (acids deprotonated and amines protonated,
-alone and with counter-ions, plus zwitterions and other salts), isotope
+The clean-up check runs every clean-up function, `cleanup` and the
+parents, and both scaffolds on the NCI molecules, the same mixed with
+common counter-ions and solvents and with each other, charged forms (acids
+deprotonated and amines protonated, alone and with counter-ions, plus
+zwitterions and other salts), molecules with one acidic group ionised (any
+of the reionizer's, often not the most acidic; some with a lone Na, K,
+Li, Mg, Ca or Cl atom), molecules with a metal bonded in place of an H,
+hand-picked charge-separated forms for the normalization rules, isotope
 labelled molecules and stereoisomers, each as RDKit's canonical SMILES and
-one randomised SMILES (55,648 inputs). The results are exactly RDKit's
-(`LargestFragmentChooser`, `FragmentRemover`, `Uncharger`, `IsotopeParent`
-and `StereoParent` without clean-up, `GetScaffoldForMol`,
-`MakeScaffoldGeneric`) apart from the cage aminals (12 inputs) and the
-generic scaffolds of 24 inputs with a two-coordinate `[I]` (see
-limitations).
-All eight results for the NCI set take 4.1 s, including reading and
-writing SMILES; RDKit takes about 2 s for each.
+one randomised SMILES (73,840 inputs). The results are exactly RDKit's
+(`LargestFragmentChooser`, `FragmentRemover`, `Uncharger`,
+`NormalizeInPlace`, `ReionizeInPlace`, `MetalDisconnector`, `Cleanup`,
+`FragmentParent`, `ChargeParent`, `IsotopeParent` and `StereoParent` with
+and without clean-up, `GetScaffoldForMol`, `MakeScaffoldGeneric`) apart
+from the cage aminals (12 inputs) and the generic scaffolds of 24 inputs
+with a two-coordinate `[I]` (see limitations). Reaching that meant reading
+SMILES and SMARTS with RDKit's bond order (ring-closure bonds last, by
+ring number) and matching substructures in RDKit's VF2 order, so the
+first match of a pattern is RDKit's: it is on 169,694 (molecule, pattern)
+pairs. For the 4,990 NCI molecules, `cleanup` takes 1.9 s and
+`chargeParent` 4.7 s (RDKit about 5.3 s and 10 s); the eight functions
+without clean-up take 4.1 s in all, including reading and writing SMILES,
+where RDKit takes about 2 s for each.
 
 The SELFIES check compares with the reference `selfies` package (2.2) on
 the NCI molecules and stereoisomers: translating RDKit's Kekulé SMILES
@@ -350,18 +375,23 @@ drawing the laid-out molecules as SVG 0.4 s (RDKit 3.2 s).
   neighbours), and RDKit's labeller rather than the CIP validation suite
   itself, which hasn't been run here; digraphs over 100,000 nodes are
   given up (no label).
-- **Clean-up scope**: no RDKit `Cleanup`, `Normalizer`, `Reionizer`,
-  metal disconnection or tautomer canonicalisation, so RDKit's
-  `FragmentParent`, `ChargeParent` and similar (which run `Cleanup` first)
-  can give different results on molecules those steps change. `uncharge`
-  chooses which anions to protonate by our canonical ranks where RDKit
-  uses its own (no difference was found in the check). As in RDKit, it
-  neutralises cations in atom order, so with several equivalent cations
-  and too few anions the one neutralised depends on atom order. The
-  largest-fragment tie-break compares our canonical SMILES, not RDKit's.
+- **Clean-up scope**: no tautomer canonicalisation, so no RDKit
+  `TautomerParent` or `SuperParent`. `normalize` follows RDKit's
+  `normalizeInPlace` (what `Cleanup` uses), not the Python
+  `Normalizer().normalize`, which applies each rule to every fragment and
+  picks among products by RDKit's SMILES. Reaction transforms support only
+  one reactant and one product, with every product atom mapped. As in
+  RDKit, the normalization rules and the reionizer change the first
+  match, and `uncharge` neutralises cations in atom order, so where these
+  could act on inequivalent places the result can depend on atom order
+  (it is RDKit's for the same atom order). `uncharge` chooses which
+  anions to protonate by our canonical ranks where RDKit uses its own (no
+  difference was found in the check). The largest-fragment tie-break
+  compares our canonical SMILES, not RDKit's.
   There are no radicals, so where RDKit's generic scaffold keeps a
   radical from a bracket atom such as `[I]` (`[CH]`), ours has the full
-  H count.
+  H count, and metal disconnection doesn't do RDKit's radical bookkeeping
+  (e.g. for ferrocene drawn with radical `[C]` atoms).
 - **Stereo scope**: tetrahedral centres and double-bond cis/trans only; no
   allenes, atropisomers or `@SP`/`@TB`/`@OH`/`@AL` (these raise
   `SmilesError`). Double bonds in rings smaller than 8 carry no stereo.

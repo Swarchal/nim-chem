@@ -9,10 +9,10 @@
 ##
 ## Bonds: `-` `=` `#` `$` `:` `~` `@` `/` `\` with the same operators; an
 ## unwritten bond means single or aromatic. Branches, ring closures and `.`
-## work as in SMILES. Component-level grouping (`(C).(C)`) and reaction
-## SMARTS are not supported.
+## work as in SMILES. Component-level grouping (`(C).(C)`) is not
+## supported; reaction SMARTS are read by `reactions.parseTransform`.
 
-import std/[strutils, tables, sequtils]
+import std/[strutils, tables, sequtils, algorithm]
 import ./[mol, elements, query]
 import ./smiles/directions
 
@@ -23,6 +23,13 @@ type
     bondText: string ## the bond expression as written
     dir: Dir
     slot: int ## position in nbrOrder[atom] reserved for the partner
+
+  RingBond = object
+    a, b: int ## `a` is the atom its `/` `\` mark (if any) was written on
+    expr: Expr[BondPrim]
+    dir: Dir
+    pos: int
+    number: int ## the ring-closure number
 
   Parser = object
     s: string
@@ -380,6 +387,9 @@ proc parseSmartsInto(p: var Parser) {.gcsafe.} =
   var pendingText = ""
   var pendingDir = dNone
   var pendingPos = -1
+  var closures: seq[RingBond]
+    # closed ring bonds: as in RDKit, added after all other bonds by
+    # ring-closure number, so bond and neighbour order match RDKit's
 
   template clearPending() =
     pending = nil
@@ -453,10 +463,12 @@ proc parseSmartsInto(p: var Parser) {.gcsafe.} =
         # each mark reads from its own atom (C/1 ... C\1 agree)
         if r.dir != dNone and pendingDir != dNone and r.dir == pendingDir:
           p.fail("conflicting ring closure bond directions", pos)
-        if r.dir != dNone or pendingDir == dNone:
-          p.connect(r.atom, prev, e, r.dir, pos)
-        else:
-          p.connect(prev, r.atom, e, pendingDir, pos)
+        let (a, b, dir) =
+          if r.dir != dNone or pendingDir == dNone:
+            (r.atom, prev, r.dir)
+          else:
+            (prev, r.atom, pendingDir)
+        closures.add RingBond(a: a, b: b, expr: e, dir: dir, pos: pos, number: num)
         p.q.atoms[r.atom].nbrOrder[r.slot] = prev
         p.q.atoms[prev].nbrOrder.add r.atom
       else:
@@ -510,6 +522,8 @@ proc parseSmartsInto(p: var Parser) {.gcsafe.} =
     p.fail("unclosed branch '('")
   for num in p.openRings.keys:
     p.fail("unclosed ring bond " & $num)
+  for ringBond in closures.sortedByIt(it.number):
+    p.connect(ringBond.a, ringBond.b, ringBond.expr, ringBond.dir, ringBond.pos)
   if p.q.numAtoms == 0:
     p.fail("empty SMARTS", 0)
   p.assignDoubleBondStereo()

@@ -232,6 +232,28 @@ func subMol*(m: Mol, atoms: openArray[int]): Mol =
     elif permutationParity(before, after) == 1:
       result.atoms[ni].chiral = flip(result.atoms[ni].chiral)
 
+func withoutBond*(m: Mol, bondIndex: int): Mol =
+  ## `m` without bond `bondIndex`; the other bonds keep their order. Its
+  ## two atoms lose their chirality (their neighbours change), and
+  ## double-bond stereo that refers across the removed bond is dropped.
+  let removed = m.bonds[bondIndex]
+  let removedAtoms = [removed.a, removed.b]
+  for atom in m.atoms:
+    result.addAtom atom
+  result.coords = m.coords
+  for i, bond in m.bonds:
+    if i == bondIndex:
+      continue
+    let added = result.addBond(bond.a, bond.b, bond.order)
+    let usesRemoved =
+      (bond.a in removedAtoms and bond.stereoAtoms[0] in removedAtoms) or
+      (bond.b in removedAtoms and bond.stereoAtoms[1] in removedAtoms)
+    if bond.stereo != bsNone and not usesRemoved:
+      result.bonds[added].stereo = bond.stereo
+      result.bonds[added].stereoAtoms = bond.stereoAtoms
+  result.atoms[removed.a].chiral = ctNone
+  result.atoms[removed.b].chiral = ctNone
+
 func renumberAtoms*(m: Mol, newOrder: openArray[int]): Mol =
   ## Returns a copy with atoms reordered: new atom `i` is old atom `newOrder[i]`.
   ## Bond indices are unchanged and stereochemistry is preserved. The H slot

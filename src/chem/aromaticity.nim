@@ -186,6 +186,19 @@ proc kekulize*(m: var Mol) =
   for a in m.atoms.mitems:
     a.aromatic = false
 
+func kekuleValences*(m: Mol): seq[int] =
+  ## Each atom's total valence (bonds plus H) counted on a Kekulé form, as
+  ## RDKit counts it (aromatic bonds have no integer order); on `m` itself
+  ## if it can't be kekulized.
+  var kekule = m
+  try:
+    kekulize(kekule)
+  except ChemError:
+    kekule = m
+  result = newSeq[int](m.numAtoms)
+  for i in 0 ..< m.numAtoms:
+    result[i] = totalValence(kekule, i)
+
 func piElectrons(m: Mol, i: int, inRing: seq[bool]): int =
   ## Electrons atom `i` donates to a ring pi system in a Kekulé structure,
   ## or -1 if it cannot be part of an aromatic ring.
