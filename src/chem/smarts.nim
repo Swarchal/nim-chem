@@ -3,9 +3,11 @@
 ## Atoms: organic-subset symbols, `*`, `a`, `A` outside brackets; inside
 ## brackets the primitives `*` `a` `A` `#n` element symbols (uppercase
 ## aliphatic, lowercase aromatic) `Dn` `Hn` `hn` `Rn` `rn` `vn` `Xn` `xn`
-## `+n` `-n` isotope `@` `@@` `:n` (atom map) and recursive `$(...)`,
-## combined with `!` `&` `,` `;` (highest to lowest precedence; adjacent
-## primitives are joined by `&`).
+## `zn` `Zn` `+n` `-n` isotope `@` `@@` `:n` (atom map) and recursive
+## `$(...)`, combined with `!` `&` `,` `;` (highest to lowest precedence;
+## adjacent primitives are joined by `&`). As in RDKit, `z` counts
+## neighbours other than C and H, `Z` only aliphatic ones, and the numeric
+## primitives take ranges: `R{0-2}`, `z{1-}`, `D{-3}`.
 ##
 ## Bonds: `-` `=` `#` `$` `:` `~` `@` `/` `\` with the same operators; an
 ## unwritten bond means single or aromatic. Branches, ring closures and `.`
@@ -164,8 +166,37 @@ proc parseRecursive(p: var Parser): Expr[AtomPrim] =
   result = prim(AtomPrim(kind: apRecursive, sub: r, subId: p.nRecursive))
   inc p.nRecursive
 
+proc readRange(p: var Parser, kind: AtomPrimKind): Expr[AtomPrim] =
+  ## A range of values after a primitive, as RDKit writes them: `{2-4}`,
+  ## `{2-}` (2 or more) or `{-4}` (4 or less). `p.i` is at the `{`.
+  let start = p.i
+  inc p.i
+  var low = p.readInt
+  if low < 0:
+    low = 0
+  if p.peek != '-':
+    p.fail("expected '-' in a range such as {1-3}", start)
+  inc p.i
+  var high = p.readInt
+  if high < 0:
+    high = high(int)
+  if p.peek != '}':
+    p.fail("unterminated range", start)
+  inc p.i
+  if high < low:
+    p.fail("empty range", start)
+  prim(AtomPrim(kind: kind, value: low, isRange: true, rangeMax: high))
+
+proc numberPrim(p: var Parser, kind: AtomPrimKind, default: int): Expr[AtomPrim] =
+  ## `D`, `X`, `v` and the like: a number, a range, or `default`.
+  if p.peek == '{':
+    return p.readRange(kind)
+  atomPrim(kind, p.readIntOr(default))
+
 proc countPrim(p: var Parser, kind: AtomPrimKind): Expr[AtomPrim] =
-  ## `h`, `x`: a count, or with no number at least one.
+  ## `h`, `x`, `z`, `Z`: a count or a range, or with no number at least one.
+  if p.peek == '{':
+    return p.readRange(kind)
   let n = p.readInt
   if n < 0:
     notE(atomPrim(kind, 0))
@@ -173,7 +204,10 @@ proc countPrim(p: var Parser, kind: AtomPrimKind): Expr[AtomPrim] =
     atomPrim(kind, n)
 
 proc ringPrim(p: var Parser, kind: AtomPrimKind): Expr[AtomPrim] =
-  ## `R`, `r`: with no number in a ring, `0` not in a ring, else `kind`.
+  ## `R`, `r`: with no number in a ring, `0` not in a ring, else `kind`;
+  ## or a range of `kind` values.
+  if p.peek == '{':
+    return p.readRange(kind)
   let n = p.readInt
   if n < 0:
     atomPrim(apInRing)
@@ -262,9 +296,11 @@ proc parseAtomPrim(p: var Parser): Expr[AtomPrim] =
     of 'r':
       return p.ringPrim(apRingSize)
     of 'v':
-      return atomPrim(apValence, p.readIntOr(1))
+      return p.numberPrim(apValence, 1)
     of 'x':
       return p.countPrim(apRingBonds)
+    of 'z':
+      return p.countPrim(apHeteroNeighbors)
     else:
       p.fail("unknown atom primitive '" & c & "'", start)
   of 'A' .. 'Z':
@@ -282,15 +318,19 @@ proc parseAtomPrim(p: var Parser): Expr[AtomPrim] =
     of 'A':
       return atomPrim(apAliphatic)
     of 'D':
-      return atomPrim(apDegree, p.readIntOr(1))
+      return p.numberPrim(apDegree, 1)
     of 'X':
-      return atomPrim(apConnectivity, p.readIntOr(1))
+      return p.numberPrim(apConnectivity, 1)
     of 'H':
+      if p.peek == '{':
+        return p.readRange(apTotalH)
       let n = p.readIntOr(1)
       p.atom.hasH = n > 0
       return atomPrim(apTotalH, n)
     of 'R':
       return p.ringPrim(apRingCount)
+    of 'Z':
+      return p.countPrim(apAliphaticHeteroNeighbors)
     else:
       let z = atomicNumber($c)
       if z <= 0:

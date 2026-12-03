@@ -1,6 +1,10 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["rdkit"]
+# ///
 """Cross-check molfile / SD file reading and writing against RDKit.
 
-Usage: python tools/rdkit_molfile_check.py [smiles_file]
+Usage: uv run tools/rdkit_molfile_check.py [smiles_file] [--jobs N]
 (defaults to RDKit's bundled NCI first_5K.smi). Builds examples/molconvert.
 
 Sets: the NCI molecules, plus the stereoisomers RDKit enumerates from those
@@ -19,130 +23,245 @@ structure, stereo included, in RDKit and in our reader (see
 tools/rdkit_depict_check.py for the layouts themselves), and our SMILES
 with hydrogens added must read back in RDKit as the input.
 """
-import io, os, random, subprocess, sys
+
+import io
+import random
+import subprocess
 from collections import Counter
-from rdkit import Chem, RDConfig, RDLogger
+
+from rdkit import Chem, RDLogger
 from rdkit.Chem import AllChem
-from rdkit.Chem.EnumerateStereoisomers import EnumerateStereoisomers, StereoEnumerationOptions
+from rdkit.Chem.EnumerateStereoisomers import (
+    EnumerateStereoisomers,
+    StereoEnumerationOptions,
+)
+
+import checklib
 
 RDLogger.DisableLog("rdApp.*")
-root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(RDConfig.RDDataDir, "NCI", "first_5K.smi")
-exe = os.path.join(root, "examples", "molconvert")
-subprocess.run(["nim", "c", "-d:release", "--hints:off", f"--path:{root}/src", "-o:" + exe,
-                os.path.join(root, "examples", "molconvert.nim")], check=True)
-random.seed(1)
+CHUNK = 100  # SD records per job
+REWRITE_FLAGS = [(), ("--v3000",), ("--addhs",)]
+EXECUTABLE = ""  # set in main(); worker processes inherit it
 
 
-def run(mode, text, *flags):
-    return subprocess.run([exe, mode, *flags], input=text, capture_output=True,
-                          text=True, check=True).stdout
+def run(mode: str, text: str, *flags: str) -> str:
+    return subprocess.run(
+        [EXECUTABLE, mode, *flags],
+        input=text,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
 
 
-def canon(smi, isomeric=True):
-    m = Chem.MolFromSmiles(smi)
-    return None if m is None else Chem.MolToSmiles(m, isomericSmiles=isomeric)
+def canon(smiles: str, isomeric: bool = True) -> str | None:
+    molecule = Chem.MolFromSmiles(smiles)
+    return (
+        None
+        if molecule is None
+        else Chem.MolToSmiles(molecule, isomericSmiles=isomeric)
+    )
 
 
-def sdf(mols, v3000=False):
-    out = []
-    for k, m in enumerate(mols):
-        m = Chem.Mol(m)
-        m.SetProp("_Name", f"mol{k}")
-        m.SetProp("index", str(k))
-        m.SetProp("multi line", f"first\nsecond {k}")
-        block = Chem.MolToV3KMolBlock(m) if v3000 else Chem.MolToMolBlock(m)
-        out.append(block + f"> <index>\n{k}\n\n> <multi line>\nfirst\nsecond {k}\n\n$$$$\n")
-    return "".join(out)
+def record(job: tuple[int, Chem.Mol, bool]) -> str:
+    """One SD record as RDKit writes it, with a name and two data items."""
+    k, molecule, v3000 = job
+    molecule = Chem.Mol(molecule)
+    molecule.SetProp("_Name", f"mol{k}")
+    molecule.SetProp("index", str(k))
+    molecule.SetProp("multi line", f"first\nsecond {k}")
+    block = Chem.MolToV3KMolBlock(molecule) if v3000 else Chem.MolToMolBlock(molecule)
+    return block + f"> <index>\n{k}\n\n> <multi line>\nfirst\nsecond {k}\n\n$$$$\n"
 
 
-def rdkit_read(text):
+def rdkit_read(text: str) -> list[Chem.Mol | None]:
     return list(Chem.ForwardSDMolSupplier(io.BytesIO(text.encode())))
 
 
-def check_read(label, mols, v3000=False):
-    text = sdf(mols, v3000)
-    expected = [Chem.MolToSmiles(m) if m is not None else None for m in rdkit_read(text)]
+def check_read_chunk(job: tuple[int, list[str]]) -> list[list[tuple]]:
+    """Reading and rewriting a chunk of records (the first numbered
+    `offset`): per phase (reading, then each rewrite), (stat, example) for
+    every failure in record order."""
+    offset, records = job
+    text = "".join(records)
+    expected = [
+        Chem.MolToSmiles(m) if m is not None else None for m in rdkit_read(text)
+    ]
     rows = run("sdf2smi", text).splitlines()
-    stats = Counter(n=len(rows))
-    examples = {}
-    for k, (row, exp) in enumerate(zip(rows, expected)):
-        f = row.split("\t")
-        if f[0] == "ERROR":
-            stats["read_error"] += 1; examples.setdefault("read_error", (k, f[1])); continue
+    reading = []
+    for i, (row, exp) in enumerate(zip(rows, expected)):
+        k = offset + i
+        fields = row.split("\t")
+        if fields[0] == "ERROR":
+            reading.append(("read_error", (k, fields[1])))
+            continue
         if exp is None:
             continue
-        if canon(f[0]) != exp:
-            stats["structure"] += 1; examples.setdefault("structure", (k, f[0], exp))
-        if f[1] != f"mol{k}" or f[2:] != [f"index={k}", f"multi line=first\\nsecond {k}"]:
-            stats["props"] += 1; examples.setdefault("props", (k, f[1:]))
+        if canon(fields[0]) != exp:
+            reading.append(("structure", (k, fields[0], exp)))
+        if fields[1] != f"mol{k}" or fields[2:] != [
+            f"index={k}",
+            f"multi line=first\\nsecond {k}",
+        ]:
+            reading.append(("props", (k, fields[1:])))
+    phases = [reading]
     # rewrite with our writer, read back in RDKit
-    for flags in [(), ("--v3000",), ("--addhs",)]:
+    for flags in REWRITE_FLAGS:
         back = rdkit_read(run("sdf2sdf", text, *flags))
         key = "rewrite" + "".join(flags)
         good = {r.GetProp("_Name"): Chem.MolToSmiles(r) for r in back if r is not None}
-        for k, exp in enumerate(expected):
+        failures = []
+        for i, exp in enumerate(expected):
+            k = offset + i
             if exp is not None and good.get(f"mol{k}") != exp:
-                stats[key] += 1; examples.setdefault(key, (k, good.get(f"mol{k}"), exp))
+                failures.append((key, (k, good.get(f"mol{k}"), exp)))
+        phases.append(failures)
+    return phases
+
+
+def check_read(label, molecules, pool, v3000=False) -> None:
+    records = checklib.parallel_map(
+        pool, record, [(k, m, v3000) for k, m in enumerate(molecules)], 20
+    )
+    jobs = [(k, records[k : k + CHUNK]) for k in range(0, len(records), CHUNK)]
+    results = checklib.parallel_map(pool, check_read_chunk, jobs, 1)
+    stats = Counter(n=len(records))
+    examples = {}
+    for phase in range(1 + len(REWRITE_FLAGS)):
+        for phases in results:
+            for key, example in phases[phase]:
+                stats[key] += 1
+                examples.setdefault(key, example)
     print(f"== {label}: {dict(stats)}")
-    for key, ex in examples.items():
-        print(f"   {key}: {ex}")
+    for key, example in examples.items():
+        print(f"   {key}: {example}")
 
 
-smiles = [l.split()[0] for l in open(path) if l.strip()]
-mols = [m for m in (Chem.MolFromSmiles(s) for s in smiles) if m is not None]
-opts = StereoEnumerationOptions(onlyUnassigned=True, maxIsomers=4, unique=True)
-stereo = []
-for m in mols:
-    if Chem.FindMolChiralCenters(m, includeUnassigned=True, useLegacyImplementation=False):
-        stereo += [Chem.MolFromSmiles(Chem.MolToSmiles(x)) for x in EnumerateStereoisomers(m, options=opts)]
-stereo = [m for m in stereo if m is not None]
-
-check_read("NCI, V2000 2D", mols)
-check_read("NCI, V3000 2D", mols, v3000=True)
-check_read("stereoisomers, V2000 2D", stereo)
-check_read("stereoisomers, V3000 2D", stereo, v3000=True)
-sample = random.sample(stereo, 600)
-embedded = []
-for m in sample:
-    mh = Chem.AddHs(m)
-    if AllChem.EmbedMolecule(mh, randomSeed=7) == 0:
-        embedded.append(mh)
-check_read(f"stereoisomers, V2000 3D ({len(embedded)} embedded)", [Chem.RemoveHs(m) for m in embedded])
-check_read(f"stereoisomers, V2000 3D with H atoms", embedded)
-
-# writing from SMILES: laid out in 2D
-for label, ms in [("NCI", mols), ("stereoisomers", stereo)]:
-    # name each record by its line so skipped SMILES don't shift the rest
-    smis = [Chem.MolToSmiles(m) for m in ms]
-    text = run("smi2sdf", "\n".join(f"{s} {k}" for k, s in enumerate(smis)))
+def check_written_chunk(job: tuple[int, list[str]]) -> list[tuple]:
+    """SD files we write from a chunk of SMILES (the first numbered
+    `offset`), read back by RDKit and by us: (stat, SMILES, our SMILES) per
+    difference, and "written" once per record written."""
+    offset, smis = job
+    text = run("smi2sdf", "\n".join(f"{s} {offset + i}" for i, s in enumerate(smis)))
     ours = {}
     for line in run("sdf2smi", text).splitlines():
-        f = line.split("\t")
-        if f[0] != "ERROR": ours[int(f[1])] = f[0]
+        fields = line.split("\t")
+        if fields[0] != "ERROR":
+            ours[int(fields[1])] = fields[0]
     back = {int(r.GetProp("_Name")): r for r in rdkit_read(text) if r is not None}
-    stats = Counter(n=len(smis), not_written=len(smis) - len(ours))
-    for k, s in enumerate(smis):
-        if k not in ours: continue
+    events = []
+    for i, s in enumerate(smis):
+        k = offset + i
+        if k not in ours:
+            continue
+        events.append(("written", None, None))
         r, o = back.get(k), ours[k]
         if r is None or Chem.MolToSmiles(r, isomericSmiles=False) != canon(s, False):
-            stats["rdkit_constitution"] += 1
+            events.append(("rdkit_constitution", s, o))
         elif Chem.MolToSmiles(r) != canon(s):
-            stats["rdkit_stereo"] += 1
+            events.append(("rdkit_stereo", s, o))
         if canon(o) != canon(s):
-            stats["our_roundtrip"] += 1
-            if stats["our_roundtrip"] <= 3: print("   ", s, o)
-    print(f"== {label}, written from SMILES (2D layout): {dict(stats)}")
+            events.append(("our_roundtrip", s, o))
+    return events
 
-# hydrogens added to molecules from SMILES
-for label, ms in [("NCI", mols), ("stereoisomers", stereo)]:
-    smis = [Chem.MolToSmiles(m) for m in ms]
-    rows = run("smi2smi", "\n".join(smis), "--addhs").splitlines()
-    stats = Counter(n=len(smis))
-    for s, row in zip(smis, rows):
-        if row.startswith("ERROR"):
-            stats["error"] += 1; continue
-        if canon(row) != canon(s):
-            stats["changed"] += 1
-            if stats["changed"] <= 3: print("   ", s, row)
-    print(f"== {label}, hydrogens added (SMILES): {dict(stats)}")
+
+def compare_with_hydrogens(job: tuple[str, str]) -> str | None:
+    smiles, row = job
+    if row.startswith("ERROR"):
+        return "error"
+    return "changed" if canon(row) != canon(smiles) else None
+
+
+def isomers_of(smiles: str) -> list[str]:
+    molecule = Chem.MolFromSmiles(smiles)
+    if not Chem.FindMolChiralCenters(
+        molecule, includeUnassigned=True, useLegacyImplementation=False
+    ):
+        return []
+    options = StereoEnumerationOptions(onlyUnassigned=True, maxIsomers=4, unique=True)
+    return [
+        Chem.MolToSmiles(x) for x in EnumerateStereoisomers(molecule, options=options)
+    ]
+
+
+def embed(smiles: str) -> Chem.Mol | None:
+    """The molecule with hydrogens and 3D coordinates (ETKDG), or None.
+    (Given as SMILES: a molecule passed between processes can embed
+    differently.)"""
+    with_hydrogens = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    if AllChem.EmbedMolecule(with_hydrogens, randomSeed=7) == 0:
+        return with_hydrogens
+    return None
+
+
+def main() -> None:
+    global EXECUTABLE
+    args = checklib.argument_parser(__doc__).parse_args()
+    EXECUTABLE = checklib.build("molconvert")
+    random.seed(1)
+    smiles = [
+        line.split()[0] for line in open(checklib.smiles_file(args)) if line.strip()
+    ]
+    mols = [m for m in (Chem.MolFromSmiles(s) for s in smiles) if m is not None]
+    with checklib.make_pool(args.jobs) as pool:
+        readable = [s for s in smiles if Chem.MolFromSmiles(s) is not None]
+        isomers = checklib.parallel_map(pool, isomers_of, readable, 20)
+        stereo_smiles = [
+            s for found in isomers for s in found if Chem.MolFromSmiles(s) is not None
+        ]
+        stereo = [Chem.MolFromSmiles(s) for s in stereo_smiles]
+
+        check_read("NCI, V2000 2D", mols, pool)
+        check_read("NCI, V3000 2D", mols, pool, v3000=True)
+        check_read("stereoisomers, V2000 2D", stereo, pool)
+        check_read("stereoisomers, V3000 2D", stereo, pool, v3000=True)
+        sample = random.sample(stereo_smiles, 600)
+        embedded = [m for m in checklib.parallel_map(pool, embed, sample, 4) if m]
+        check_read(
+            f"stereoisomers, V2000 3D ({len(embedded)} embedded)",
+            [Chem.RemoveHs(m) for m in embedded],
+            pool,
+        )
+        check_read("stereoisomers, V2000 3D with H atoms", embedded, pool)
+
+        # writing from SMILES: laid out in 2D
+        for label, ms in [("NCI", mols), ("stereoisomers", stereo)]:
+            # name each record by its line so skipped SMILES don't shift the rest
+            smis = [Chem.MolToSmiles(m) for m in ms]
+            jobs = [(k, smis[k : k + CHUNK]) for k in range(0, len(smis), CHUNK)]
+            stats = Counter(n=len(smis), not_written=len(smis))
+            shown = 0
+            for events in checklib.parallel_map(pool, check_written_chunk, jobs, 1):
+                for key, s, o in events:
+                    if key == "written":
+                        stats["not_written"] -= 1
+                        continue
+                    stats[key] += 1
+                    if key == "our_roundtrip" and shown < 3:
+                        print("   ", s, o)
+                        shown += 1
+            print(f"== {label}, written from SMILES (2D layout): {dict(stats)}")
+
+        # hydrogens added to molecules from SMILES
+        for label, ms in [("NCI", mols), ("stereoisomers", stereo)]:
+            smis = [Chem.MolToSmiles(m) for m in ms]
+            rows, _ = checklib.run_lines(
+                [EXECUTABLE, "smi2smi", "--addhs"], smis, args.jobs
+            )
+            stats = Counter(n=len(smis))
+            shown = 0
+            outcomes = checklib.parallel_map(
+                pool, compare_with_hydrogens, list(zip(smis, rows)), 50
+            )
+            for s, row, outcome in zip(smis, rows, outcomes):
+                if outcome is None:
+                    continue
+                stats[outcome] += 1
+                if outcome == "changed" and shown < 3:
+                    print("   ", s, row)
+                    shown += 1
+            print(f"== {label}, hydrogens added (SMILES): {dict(stats)}")
+
+
+if __name__ == "__main__":
+    main()

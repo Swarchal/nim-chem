@@ -41,11 +41,17 @@ type
     apRingSize ## `rn`: size of the smallest SSSR ring containing it
     apRingBonds ## `xn`: number of ring bonds (`x` alone: at least one)
     apInRing ## `R` / `r` with no number
+    apHeteroNeighbors ## `zn`: neighbours that are not C or H
+    apAliphaticHeteroNeighbors ## `Zn`: aliphatic neighbours that are not C or H
     apRecursive ## `$(...)`
 
   AtomPrim* = object
     kind*: AtomPrimKind
     value*: int
+    isRange*: bool
+      ## a range such as `R{0-2}`: matches values from `value` to
+      ## `rangeMax` (both included) instead of `value` alone
+    rangeMax*: int
     sub*: ref Query ## apRecursive: the query whose first atom is this atom
     subId*: int ## apRecursive: index into the match cache
 

@@ -38,6 +38,7 @@ echo salt.largestFragment.uncharge.toSmiles               # CC(=O)Oc1ccccc1C(=O)
 echo parseSmiles("CC(=O)O[Na]").cleanup.toSmiles          # CC([O-])=O.[Na+]
 echo parseSmiles("Oc1ccccc1C(=O)O[Na]").chargeParent.toSmiles  # O=C(O)c1ccccc1O
 echo m.murckoScaffold.toSmiles                            # c1ccccc1
+echo parseSmiles("Oc1ccncc1").canonicalTautomer.toSmiles  # O=c1cc[nH]cc1
 ```
 
 ![drawings](docs/example.svg)
@@ -67,8 +68,8 @@ echo m.murckoScaffold.toSmiles                            # c1ccccc1
   ring that isn't a sum of smaller ones, so cubane has 6), ring
   bonds/atoms, ring count.
 - **Substructure search**: SMARTS parsing (`parseSmarts`: atom primitives
-  `* a A # D H h R r v X x + - @ @@`, isotopes, element symbols, recursive
-  `$(...)`, the `! & , ;` operators, bond primitives `- = # $ : ~ @ / \`)
+  `* a A # D H h R r v X x z Z + - @ @@`, RDKit's ranges such as
+  `R{0-2}`, isotopes, element symbols, recursive `$(...)`, the `! & , ;` operators, bond primitives `- = # $ : ~ @ / \`)
   and backtracking subgraph matching (`substructMatches`,
   `substructMatch`, `hasSubstructMatch`), with RDKit's semantics: matches
   are uniquified by atom set by default and found in RDKit's order (so
@@ -120,6 +121,13 @@ echo m.murckoScaffold.toSmiles                            # c1ccccc1
 - **Reaction SMARTS transforms** (`parseTransform`, `applyTransform`):
   single-reactant rules applied in place at the first match, as RDKit's
   `RunReactantInPlace`.
+- **Tautomers** (as RDKit's `TautomerEnumerator`): `enumerateTautomers`
+  applies RDKit's 37 tautomer rules (keto/enol, imine/enamine, aromatic
+  heteroatom H shifts, nitroso/oxime, ...) until no new tautomer appears,
+  removing stereo from the atoms and bonds that take part;
+  `tautomerScore` is RDKit's score; `canonicalTautomer` picks the
+  best-scoring tautomer; `tautomerParent` and `superParent` are RDKit's
+  `TautomerParent` and `SuperParent`.
 - **Murcko scaffolds** (`murckoScaffold`, as RDKit's `GetScaffoldForMol`):
   rings, linkers and the atoms double-bonded to them; with
   `generic = true`, all carbon and single bonds (`MakeScaffoldGeneric`).
@@ -188,6 +196,7 @@ echo m.murckoScaffold.toSmiles                            # c1ccccc1
 | `chem/standardize` | fragments, largest fragment, salt removal, uncharging, isotope and stereo removal |
 | `chem/molstandardize` | normalization, reionization, metal disconnection, `cleanup`, parents |
 | `chem/reactions` | reaction SMARTS transforms applied in place |
+| `chem/tautomers` | tautomer enumeration, canonical tautomer, tautomer and super parents |
 | `chem/scaffolds` | Murcko scaffolds |
 | `chem/sanitization` | `sanitize`: kekulize, valence check, aromaticity, stereo |
 | `chem/query` | `Query` (atom/bond expression graphs), `toQuery` |
@@ -209,17 +218,26 @@ echo m.murckoScaffold.toSmiles                            # c1ccccc1
 ## Testing
 
 ```sh
-nimble test                          # unit tests
-python tools/rdkit_crosscheck.py     # compare against RDKit (needs rdkit)
-python tools/rdkit_smarts_check.py   # substructure search against RDKit
-python tools/rdkit_molfile_check.py  # molfile / SD file I/O against RDKit
-python tools/rdkit_fingerprint_check.py  # Morgan fingerprints against RDKit
-uv run tools/rdkit_cip_check.py      # CIP labels against RDKit
-uv run tools/rdkit_standardize_check.py  # clean-up, cleanup parents, scaffolds
-python tools/rdkit_selfies_check.py   # SELFIES against the selfies package
-python tools/rdkit_descriptor_check.py  # descriptors against RDKit
-python tools/rdkit_depict_check.py   # 2D layouts against RDKit (--sheet FILE.html to compare by eye)
+nimble test                                 # unit tests
+uv run tools/rdkit_crosscheck.py            # compare against RDKit
+uv run tools/rdkit_smarts_check.py          # substructure search against RDKit
+uv run tools/rdkit_molfile_check.py         # molfile / SD file I/O against RDKit
+uv run tools/rdkit_fingerprint_check.py     # Morgan fingerprints against RDKit
+uv run tools/rdkit_cip_check.py             # CIP labels against RDKit
+uv run tools/rdkit_standardize_check.py     # clean-up, cleanup parents, scaffolds
+uv run tools/rdkit_tautomer_check.py        # tautomers, tautomer and super parents
+uv run tools/rdkit_selfies_check.py         # SELFIES against the selfies package
+uv run tools/rdkit_descriptor_check.py      # descriptors against RDKit
+uv run tools/rdkit_depict_check.py          # 2D layouts (--sheet FILE.html to compare by eye)
 ```
+
+Each check takes an optional SMILES file (default: RDKit's bundled 5K NCI
+set) and `--jobs N` (default: all CPUs). They run our example programs in
+batches and RDKit's side in a process pool, sharing helpers in
+`tools/checklib.py`. The standardize and tautomer checks cache RDKit's
+results in `~/.cache/nim-chem-checks`, keyed by the inputs and the RDKit
+version (`--no-cache` recomputes them). Timings they print are summed over
+processes, so compare speeds with `--jobs 1`.
 
 On RDKit's bundled 5K NCI set (4,991 molecules RDKit can read, written in
 Kekulé form): all formulas, exact masses and aromatic atom and bond counts agree,
@@ -301,6 +319,23 @@ pairs. For the 4,990 NCI molecules, `cleanup` takes 1.9 s and
 without clean-up take 4.1 s in all, including reading and writing SMILES,
 where RDKit takes about 2 s for each.
 
+The tautomer check runs RDKit's `TautomerEnumerator` (`Enumerate`,
+`Canonicalize`), `TautomerParent` and `SuperParent` on the NCI molecules,
+1,500 of their stereoisomers and some hand-picked tautomeric molecules,
+each as RDKit's canonical SMILES and one randomised SMILES (12,814
+inputs; 4 we can't read: two ferrocenes with dative bonds and the Mg
+chelate). The canonical tautomer is RDKit's for 12,759, and for 24 more
+it is another tautomer with the same score (a tie RDKit breaks by its own
+SMILES); 27 differ otherwise. The tautomer sets are the same for 12,660;
+for 64 RDKit stops at its limit of 1,000 rule applications (e.g. folates
+and polyacetylated sugars) and finds a different partial set, and 86
+differ through the Kekulé structure the rules are matched against (see
+limitations). The tautomer parent is RDKit's for 12,759 and the super
+parent for 12,784. Speed is similar: for the NCI set, enumeration takes
+33 s (RDKit 31 s) and canonicalisation 31 s (31 s). The check runs on all
+CPUs and caches RDKit's results, so a re-run takes about 2 minutes
+(`--sample N` checks a random subset).
+
 The SELFIES check compares with the reference `selfies` package (2.2) on
 the NCI molecules and stereoisomers: translating RDKit's Kekulé SMILES
 gives exactly the reference encoder's SELFIES, and decoding the
@@ -351,7 +386,9 @@ drawing the laid-out molecules as SVG 0.4 s (RDKit 3.2 s).
 - **Aromaticity model**: follows RDKit's default model on everything
   tested, but is an independent implementation. Fused ring combinations are
   only considered up to 6 rings at a time, and neutral boron is never
-  aromatic (as in RDKit). With `sanitize = false` no kekulization or
+  aromatic (as in RDKit). As in RDKit, a ring carbon with an exocyclic
+  double bond to carbon gives the ring one electron, so
+  p-quinodimethane (`C=c1ccc(=C)cc1`) is aromatic. With `sanitize = false` no kekulization or
   perception happens, and aromatic flags are kept exactly as written.
 - **SELFIES**: the reference package's attribution maps and its custom
   constraint dictionaries are not supported (the three presets are).
@@ -375,8 +412,18 @@ drawing the laid-out molecules as SVG 0.4 s (RDKit 3.2 s).
   neighbours), and RDKit's labeller rather than the CIP validation suite
   itself, which hasn't been run here; digraphs over 100,000 nodes are
   given up (no label).
-- **Clean-up scope**: no tautomer canonicalisation, so no RDKit
-  `TautomerParent` or `SuperParent`. `normalize` follows RDKit's
+- **Tautomers**: RDKit breaks ties between equally scored tautomers by
+  its own canonical SMILES, which we can't reproduce, so we use ours: for
+  e.g. an unsymmetrical benzimidazole the two N-H forms score the same and
+  the canonical tautomer can be the other one. The rules are matched
+  against a Kekulé structure, which RDKit chooses by its canonical atom
+  ranks; we port its kekulization but use our ranks, so in a few fused or
+  macrocyclic systems the double bonds, and so the tautomers reached,
+  differ. When RDKit stops at its limits (1,000 tautomers or rule
+  applications, e.g. for porphyrins) its result depends on the order it
+  visits tautomers (by its SMILES); ours visits them in the order found.
+  Custom scoring functions and RDKit's callbacks aren't supported.
+- **Clean-up scope**: `normalize` follows RDKit's
   `normalizeInPlace` (what `Cleanup` uses), not the Python
   `Normalizer().normalize`, which applies each rule to every fragment and
   picks among products by RDKit's SMILES. Reaction transforms support only

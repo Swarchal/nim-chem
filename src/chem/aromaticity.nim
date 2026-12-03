@@ -227,14 +227,18 @@ func piElectrons(m: Mol, i: int, inRing: seq[bool]): int =
   if ringDouble > 0 or exoDouble > 1:
     return -1
   if exoDouble == 1:
+    # RDKit applies these to C and N, not S or P
+    if a.element notin [6, 7]:
+      return -1
     # exocyclic C=O, C=N, [N+]=O ...: the double bond's electrons are not
-    # shared with the ring (RDKit applies this to C and N, not S or P)
-    return (
-      if a.element in [6, 7] and
-          electronegativity(m.atoms[exoPartner].element) > electronegativity(a.element):
-      0
-      else: -1
-    )
+    # shared with the ring
+    if electronegativity(m.atoms[exoPartner].element) > electronegativity(a.element):
+      return 0
+    # exocyclic C=C: RDKit counts the electron as the ring's, so
+    # p-quinodimethane (`C=C1C=CC(=C)C=C1`) is aromatic
+    if (a.element == 6 and a.charge == 0) or (a.element == 7 and a.charge == 1):
+      return 1
+    return -1
   let total = explicitValence(m, i) + h
   let (z, q) = (a.element, a.charge)
   if (z in [7, 15, 33] and q == 0 and total == 3) or

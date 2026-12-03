@@ -97,43 +97,63 @@ proc matchesAt(t: var Target, p: AtomPrim, atom: int): bool {.gcsafe.}
   ## (forward declaration, for the recursion through `$()`; GC-safety
   ## isn't inferred through one, so it is stated)
 
+func heteroNeighbors(m: Mol, i: int, aliphaticOnly: bool): int =
+  ## Neighbours of atom `i` that are neither carbon nor hydrogen (RDKit's
+  ## `z`), or only the aliphatic ones (`Z`).
+  for (neighbour, _) in m.adj[i]:
+    let atom = m.atoms[neighbour]
+    if atom.element in [1, 6]:
+      continue
+    if aliphaticOnly and atom.aromatic:
+      continue
+    inc result
+
 proc atomPrimMatches(t: var Target, p: AtomPrim, i: int): bool =
   let a = t.m.atoms[i]
+  var count: int # the atom's value, for the counting primitives
   case p.kind
   of apAny:
-    true
+    return true
   of apAtomicNum:
-    a.element == p.value
+    return a.element == p.value
   of apAromatic:
-    a.aromatic
+    return a.aromatic
   of apAliphatic:
-    not a.aromatic
+    return not a.aromatic
   of apIsotope:
-    a.isotope == p.value
+    return a.isotope == p.value
   of apCharge:
-    a.charge == p.value
-  of apTotalH:
-    t.p.hCount[i] == p.value
-  of apImplicitH:
-    t.p.hCountNoAtoms[i] == p.value
-  of apDegree:
-    t.m.adj[i].len == p.value
-  of apConnectivity:
-    t.m.adj[i].len + t.p.hCountNoAtoms[i] == p.value
-  of apValence:
-    t.p.valence[i] == p.value
-  of apRingCount:
-    t.p.ringCount[i] == p.value
-  of apRingSize:
-    t.p.minRing[i] == p.value
-  of apRingBonds:
-    t.p.ringBondCount[i] == p.value
+    return a.charge == p.value
   of apInRing:
-    t.p.ringBondCount[i] > 0
+    return t.p.ringBondCount[i] > 0
   of apRecursive:
     if t.recursive[p.subId][i] < 0:
       t.recursive[p.subId][i] = int8(matchesAt(t, p, i))
-    t.recursive[p.subId][i] == 1
+    return t.recursive[p.subId][i] == 1
+  of apTotalH:
+    count = t.p.hCount[i]
+  of apImplicitH:
+    count = t.p.hCountNoAtoms[i]
+  of apDegree:
+    count = t.m.adj[i].len
+  of apConnectivity:
+    count = t.m.adj[i].len + t.p.hCountNoAtoms[i]
+  of apValence:
+    count = t.p.valence[i]
+  of apRingCount:
+    count = t.p.ringCount[i]
+  of apRingSize:
+    count = t.p.minRing[i]
+  of apRingBonds:
+    count = t.p.ringBondCount[i]
+  of apHeteroNeighbors:
+    count = heteroNeighbors(t.m[], i, aliphaticOnly = false)
+  of apAliphaticHeteroNeighbors:
+    count = heteroNeighbors(t.m[], i, aliphaticOnly = true)
+  if p.isRange:
+    count >= p.value and count <= p.rangeMax
+  else:
+    count == p.value
 
 proc atomMatches(t: var Target, e: Expr[AtomPrim], i: int): bool =
   case e.op

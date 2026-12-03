@@ -1,7 +1,11 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["rdkit", "selfies"]
+# ///
 """Cross-check SELFIES encoding and decoding against the reference `selfies`
 package (with RDKit for structures).
 
-Usage: python tools/rdkit_selfies_check.py [smiles_file]
+Usage: uv run tools/rdkit_selfies_check.py [smiles_file] [--jobs N]
 (defaults to RDKit's bundled NCI first_5K.smi). Builds examples/selfiesconv.
 
 For the NCI molecules and the stereoisomers RDKit enumerates from them:
@@ -19,146 +23,220 @@ isotope, bracket and special symbols added, under each preset of semantic
 constraints (where our SMILES reader and RDKit's can disagree on unusual
 valences).
 """
-import os, random, subprocess, sys
+
+import random
 from collections import Counter
+
 import selfies as sf
-from rdkit import Chem, RDConfig, RDLogger
-from rdkit.Chem.EnumerateStereoisomers import EnumerateStereoisomers, StereoEnumerationOptions
+from rdkit import Chem, RDLogger
+from rdkit.Chem.EnumerateStereoisomers import (
+    EnumerateStereoisomers,
+    StereoEnumerationOptions,
+)
+
+import checklib
 
 RDLogger.DisableLog("rdApp.*")
-root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(RDConfig.RDDataDir, "NCI", "first_5K.smi")
-exe = os.path.join(root, "examples", "selfiesconv")
-subprocess.run(["nim", "c", "-d:release", "--hints:off", f"--path:{root}/src", "-o:" + exe,
-                os.path.join(root, "examples", "selfiesconv.nim")], check=True)
-random.seed(1)
+RANDOM_STRINGS = 10000
+EXTRA_SYMBOLS = [
+    "[/C]", "[\\C]", "[/N]", "[=N-1]", "[C@@H1]", "[C@H1]", "[C@@]", "[N@]",
+    "[13C]", "[2H]", "[H]", "[Na]", "[Fe+2]", "[CH0]", "[NH1]", "[NH3+1]",
+    "[O-1]", "[S+1]", "[/\\Ring1]", "[-/Ring1]", "[\\-Ring2]", "[//Ring1]",
+    "[#Ring1]", "[=Ring3]", "[Branch3]", "[#Branch3]", "[=Branch3]", "[nop]",
+    "[epsilon]", "[CH4]", "[Cl]", "[I]", "[P]", "[=P+1]", "[B-1]", "[Si]",
+    "[Se]", "[#N+1]",
+]  # fmt: skip
+# (preset, our flags, which symbols)
+RANDOM_SETS = [
+    ("default", [], "robust"),
+    ("default", [], "all"),
+    ("octet_rule", ["--octet"], "all"),
+    ("hypervalent", ["--hypervalent"], "all"),
+]
+
+REMOVE_ALL_HYDROGENS = Chem.RemoveHsParameters()
+REMOVE_ALL_HYDROGENS.removeDefiningBondStereo = True
 
 
-def run(lines, *args):
-    out = subprocess.run([exe, *args], input="\n".join(lines) + "\n",
-                         capture_output=True, text=True, check=True).stdout.splitlines()
-    assert len(out) == len(lines), (len(out), len(lines))
-    return out
-
-
-_remove_all_h = Chem.RemoveHsParameters()
-_remove_all_h.removeDefiningBondStereo = True
-
-
-def canon(smi):
+def canon(smiles: str) -> str | None:
     """RDKit canonical SMILES, with H atoms RDKit keeps for undefined
     double-bond stereo removed (we don't keep them)."""
-    m = Chem.MolFromSmiles(smi)
-    if m is None:
+    molecule = Chem.MolFromSmiles(smiles)
+    if molecule is None:
         return None
-    return Chem.MolToSmiles(Chem.RemoveHs(m, _remove_all_h))
+    return Chem.MolToSmiles(Chem.RemoveHs(molecule, REMOVE_ALL_HYDROGENS))
 
 
-def try_(f, *a, **k):
+def reference_encode(smiles: str) -> str:
     try:
-        return f(*a, **k)
-    except Exception as e:
-        return "ERROR " + type(e).__name__
+        return sf.encoder(smiles)
+    except Exception as error:
+        return "ERROR " + type(error).__name__
+
+
+def reference_decode(text: str) -> str:
+    try:
+        return sf.decoder(text)
+    except Exception as error:
+        return "ERROR " + type(error).__name__
 
 
 class Tally:
     """Counts per outcome, with the first example of each."""
 
-    def __init__(self, n):
+    def __init__(self, n: int) -> None:
         self.stats = Counter(n=n)
         self.examples = {}
 
-    def note(self, key, example=None):
+    def note(self, key: str, example=None) -> None:
         self.stats[key] += 1
         if example is not None:
             self.examples.setdefault(key, example)
 
-    def report(self, label):
+    def report(self, label: str) -> None:
         print(f"== {label}: {dict(self.stats)}")
-        for key, ex in self.examples.items():
-            print(f"   {key}: {ex}")
+        for key, example in self.examples.items():
+            print(f"   {key}: {example}")
 
 
-smiles = [l.split()[0] for l in open(path) if l.strip()]
-mols = [m for m in (Chem.MolFromSmiles(s) for s in smiles) if m is not None]
-opts = StereoEnumerationOptions(onlyUnassigned=True, maxIsomers=4, unique=True)
-stereo = []
-for m in mols:
-    if Chem.FindMolChiralCenters(m, includeUnassigned=True, useLegacyImplementation=False):
-        # re-read: RDKit's random SMILES of freshly enumerated isomers can
-        # disagree with its canonical SMILES on ring stereo
-        stereo += [Chem.MolFromSmiles(Chem.MolToSmiles(x)) for x in EnumerateStereoisomers(m, options=opts)]
+def isomers_of(smiles: str) -> list[str]:
+    molecule = Chem.MolFromSmiles(smiles)
+    if not Chem.FindMolChiralCenters(
+        molecule, includeUnassigned=True, useLegacyImplementation=False
+    ):
+        return []
+    options = StereoEnumerationOptions(onlyUnassigned=True, maxIsomers=4, unique=True)
+    # read again by the caller: RDKit's random SMILES of freshly enumerated isomers can
+    # disagree with its canonical SMILES on ring stereo
+    return [
+        Chem.MolToSmiles(x) for x in EnumerateStereoisomers(molecule, options=options)
+    ]
 
-for label, ms in [("NCI", mols), ("stereoisomers", stereo)]:
-    t = Tally(len(ms))
-    note = t.note
 
-    kek = []
-    for m in ms:
-        k = Chem.Mol(m)
-        Chem.Kekulize(k, clearAromaticFlags=True)
-        kek.append(Chem.MolToSmiles(k, kekuleSmiles=True))
-    smis = [Chem.MolToSmiles(m) for m in ms]
-    # 1. translation of the same Kekulé SMILES
-    ref_enc = [try_(sf.encoder, k) for k in kek]
-    for k, ours, ref in zip(kek, run(kek, "translate"), ref_enc):
-        if ref.startswith("ERROR") and ours.startswith("ERROR"):
-            note("both reject")
-        elif ours != ref:
-            note("translate", (k, ours, ref))
-    # 2. canonical SELFIES, decoded by the reference
-    ours_enc = run(smis, "encode")
-    for s, enc in zip(smis, ours_enc):
-        if enc.startswith("ERROR"):
-            note("encode error", (s, enc))
-        elif canon(try_(sf.decoder, enc)) != canon(s):
-            note("structure", (s, enc, try_(sf.decoder, enc)))
-    # 3. canonical: the same for randomised SMILES
-    rand = [Chem.MolToSmiles(m, doRandom=True) for m in ms]
-    for s, a, b in zip(smis, ours_enc, run(rand, "encode")):
-        if a != b and not a.startswith("ERROR"):
-            note("not canonical", (s, a, b))
-    # 4. decoding the reference's SELFIES
-    good = [e for e in ref_enc if not e.startswith("ERROR")]
-    for e, ours in zip(good, run(good, "decode")):
-        ref = sf.decoder(e)
-        if ours != ref:
-            note("decode", (e, ours, ref))
-    t.report(label)
+def compare_molecule(job: tuple) -> list[list[tuple]]:
+    """The notes for one molecule, per check (translation, structure,
+    canonical, decoding)."""
+    kekule, smiles, reference, translated, encoded, encoded_random, decoded = job
+    phases = [[], [], [], []]
+    if reference.startswith("ERROR") and translated.startswith("ERROR"):
+        phases[0].append(("both reject", None))
+    elif translated != reference:
+        phases[0].append(("translate", (kekule, translated, reference)))
+    if encoded.startswith("ERROR"):
+        phases[1].append(("encode error", (smiles, encoded)))
+    else:
+        back = reference_decode(encoded)
+        if canon(back) != canon(smiles):
+            phases[1].append(("structure", (smiles, encoded, back)))
+    if encoded != encoded_random and not encoded.startswith("ERROR"):
+        phases[2].append(("not canonical", (smiles, encoded, encoded_random)))
+    if decoded is not None:
+        expected = sf.decoder(reference)
+        if decoded != expected:
+            phases[3].append(("decode", (reference, decoded, expected)))
+    return phases
 
-# random SELFIES
-alphabet = sorted(sf.get_semantic_robust_alphabet())
-extra = ["[/C]", "[\\C]", "[/N]", "[=N-1]", "[C@@H1]", "[C@H1]", "[C@@]", "[N@]", "[13C]",
-         "[2H]", "[H]", "[Na]", "[Fe+2]", "[CH0]", "[NH1]", "[NH3+1]", "[O-1]", "[S+1]",
-         "[/\\Ring1]", "[-/Ring1]", "[\\-Ring2]", "[//Ring1]", "[#Ring1]", "[=Ring3]",
-         "[Branch3]", "[#Branch3]", "[=Branch3]", "[nop]", "[epsilon]", "[CH4]", "[Cl]",
-         "[I]", "[P]", "[=P+1]", "[B-1]", "[Si]", "[Se]", "[#N+1]"]
-for preset, flag, pool in [("default", [], "robust"), ("default", [], "all"),
-                           ("octet_rule", ["--octet"], "all"),
-                           ("hypervalent", ["--hypervalent"], "all")]:
-    sf.set_semantic_constraints(preset)
-    symbols = alphabet + extra if pool == "all" else sorted(sf.get_semantic_robust_alphabet())
+
+def check_molecules(
+    label: str, molecules: list[Chem.Mol], executable: str, pool, jobs
+) -> None:
+    smiles = [Chem.MolToSmiles(m) for m in molecules]
+    kekule = []
+    for molecule in molecules:
+        copy = Chem.Mol(molecule)
+        Chem.Kekulize(copy, clearAromaticFlags=True)
+        kekule.append(Chem.MolToSmiles(copy, kekuleSmiles=True))
+    randomised = [Chem.MolToSmiles(m, doRandom=True) for m in molecules]
+    references = checklib.parallel_map(pool, reference_encode, kekule, 50)
+    translated, _ = checklib.run_lines([executable, "translate"], kekule, jobs)
+    encoded, _ = checklib.run_lines([executable, "encode"], smiles, jobs)
+    encoded_random, _ = checklib.run_lines([executable, "encode"], randomised, jobs)
+    good = [e for e in references if not e.startswith("ERROR")]
+    decoded_good, _ = checklib.run_lines([executable, "decode"], good, jobs)
+    decoded_good.reverse()
+    decoded = [
+        None if e.startswith("ERROR") else decoded_good.pop() for e in references
+    ]
+    jobs_list = list(
+        zip(kekule, smiles, references, translated, encoded, encoded_random, decoded)
+    )
+    results = checklib.parallel_map(pool, compare_molecule, jobs_list, 50)
+    tally = Tally(len(smiles))
+    for phase in range(4):
+        for phases in results:
+            for key, example in phases[phase]:
+                tally.note(key, example)
+    tally.report(label)
+
+
+def random_strings(symbols: list[str]) -> list[str]:
     strings = []
-    for _ in range(10000):
+    for _ in range(RANDOM_STRINGS):
         parts = []
         for _ in range(random.choice([1, 1, 1, 2, 3])):
-            parts.append("".join(random.choice(symbols) for _ in range(random.randint(1, 60))))
+            length = random.randint(1, 60)
+            parts.append("".join(random.choice(symbols) for _ in range(length)))
         strings.append(".".join(parts))
-    t = Tally(len(strings))
-    for s, ours, back in zip(strings, run(strings, "decode", *flag), run(strings, "roundtrip", *flag)):
-        ref = try_(sf.decoder, s)
-        if ours != ref:
-            t.note("decode", (s, ours, ref))
-            continue
-        # the same molecule: our reading of the SMILES vs RDKit's
-        r = canon(ref)
-        if r is None and back.startswith("ERROR"):
-            t.note("neither reads")
-        elif r is None:
-            t.note("only we read", (s, ref, back))
-        elif back.startswith("ERROR"):
-            t.note("only RDKit reads", (s, ref, back, r))
-        elif canon(back) != r:
-            t.note("structure", (s, ref, back, r))
-    t.report(f"random SELFIES, {preset} constraints, {pool} symbols")
-sf.set_semantic_constraints("default")
+    return strings
+
+
+def compare_random(job: tuple[str, str, str, str]) -> tuple[str, tuple | None]:
+    """The note for one random string: our decoding and our round trip
+    (decoded, read and written as SMILES) under `preset`."""
+    preset, text, ours, back = job
+    sf.set_semantic_constraints(preset)
+    reference = reference_decode(text)
+    if ours != reference:
+        return "decode", (text, ours, reference)
+    # the same molecule: our reading of the SMILES vs RDKit's
+    expected = canon(reference)
+    if expected is None and back.startswith("ERROR"):
+        return "neither reads", None
+    if expected is None:
+        return "only we read", (text, reference, back)
+    if back.startswith("ERROR"):
+        return "only RDKit reads", (text, reference, back, expected)
+    if canon(back) != expected:
+        return "structure", (text, reference, back, expected)
+    return "same", None
+
+
+def check_random(executable: str, pool, jobs: int) -> None:
+    random.seed(1)
+    alphabet = sorted(sf.get_semantic_robust_alphabet())
+    for preset, flags, which in RANDOM_SETS:
+        sf.set_semantic_constraints(preset)
+        if which == "all":
+            symbols = alphabet + EXTRA_SYMBOLS
+        else:
+            symbols = sorted(sf.get_semantic_robust_alphabet())
+        strings = random_strings(symbols)
+        ours, _ = checklib.run_lines([executable, "decode", *flags], strings, jobs)
+        back, _ = checklib.run_lines([executable, "roundtrip", *flags], strings, jobs)
+        jobs_list = [(preset, *row) for row in zip(strings, ours, back)]
+        tally = Tally(len(strings))
+        for key, example in checklib.parallel_map(pool, compare_random, jobs_list, 100):
+            if key != "same":
+                tally.note(key, example)
+        tally.report(f"random SELFIES, {preset} constraints, {which} symbols")
+    sf.set_semantic_constraints("default")
+
+
+def main() -> None:
+    args = checklib.argument_parser(__doc__).parse_args()
+    executable = checklib.build("selfiesconv")
+    lines = [
+        line.split()[0] for line in open(checklib.smiles_file(args)) if line.strip()
+    ]
+    molecules = [m for m in (Chem.MolFromSmiles(s) for s in lines) if m is not None]
+    with checklib.make_pool(args.jobs) as pool:
+        smiles = [Chem.MolToSmiles(m) for m in molecules]
+        isomers = checklib.parallel_map(pool, isomers_of, smiles, 20)
+        stereo = [Chem.MolFromSmiles(s) for found in isomers for s in found]
+        check_molecules("NCI", molecules, executable, pool, args.jobs)
+        check_molecules("stereoisomers", stereo, executable, pool, args.jobs)
+        check_random(executable, pool, args.jobs)
+
+
+if __name__ == "__main__":
+    main()

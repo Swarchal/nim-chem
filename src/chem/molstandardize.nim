@@ -8,8 +8,8 @@
 ##
 ## Each follows the RDKit routine step by step, including its choices of
 ## which match to change (RDKit's first substructure match), so the
-## results are RDKit's. RDKit's tautomer canonicalisation (and so its
-## `TautomerParent` and `SuperParent`) is not included.
+## results are RDKit's. Tautomers, with `TautomerParent` and
+## `SuperParent`, are in `tautomers`.
 
 import std/[algorithm, sequtils, tables]
 import

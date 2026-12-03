@@ -101,6 +101,10 @@ suite "aromaticity perception":
     check aromaticAtoms("C1=CC2=CC=C3C=CC=C4C=CC(=C1)C2=C34") == 16
       # pyrene (perimeter rule)
     check aromaticAtoms("C1=CC=C2C=C3C=CC=CC3=CC2=C1") == 14 # anthracene
+    check aromaticAtoms("C=C1C=CC(=C)C=C1") == 6
+      # p-quinodimethane: exocyclic C=C gives an electron, as in RDKit
+    check aromaticAtoms("C=C1C=CC=CC1=C") == 6 # o-quinodimethane
+    check aromaticAtoms("C=C1C=CC(=O)C=C1") == 0 # quinone methide (5 electrons)
 
   test "non-aromatic rings":
     check aromaticAtoms("C1=CC=C1") == 0 # cyclobutadiene

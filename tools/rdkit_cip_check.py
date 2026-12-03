@@ -4,7 +4,7 @@
 # ///
 """Compare our CIP labels with RDKit's.
 
-Usage: uv run tools/rdkit_cip_check.py [smiles_file]
+Usage: uv run tools/rdkit_cip_check.py [smiles_file] [--jobs N]
 (defaults to RDKit's bundled NCI first_5K.smi). Builds examples/ciplabels.
 
 For the NCI molecules and RDKit-enumerated stereoisomers of those with
@@ -14,77 +14,61 @@ randomised SMILES, compares:
     `_CIPCode` R/S and double-bond STEREOE/STEREOZ;
   * cipLabels with RDKit's exact labeller, rdCIPLabeler.AssignCIPLabels
     (atom and bond `_CIPCode`).
+Times are summed over processes: use --jobs 1 to compare speeds.
 """
 
-import os
-import subprocess
-import sys
 import time
 
-from rdkit import Chem, RDConfig, RDLogger
+from rdkit import Chem, RDLogger
 from rdkit.Chem import rdCIPLabeler
 from rdkit.Chem.EnumerateStereoisomers import (
     EnumerateStereoisomers,
     StereoEnumerationOptions,
 )
 
+import checklib
+
 RDLogger.DisableLog("rdApp.*")
 N_RANDOM = 2
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXECUTABLE = os.path.join(ROOT, "examples", "ciplabels")
 
 
-def build() -> None:
-    source = os.path.join(ROOT, "examples", "ciplabels.nim")
-    command = ["nim", "c", "-d:release", "--hints:off", f"--path:{ROOT}/src"]
-    subprocess.run(command + ["-o:" + EXECUTABLE, source], check=True)
-
-
-def load_molecules(path: str) -> list[Chem.Mol]:
-    molecules = []
+def load_smiles(path: str) -> list[str]:
+    """Every input SMILES RDKit reads."""
+    result = []
     for line in open(path):
         fields = line.split()
         if fields:
             molecule = Chem.MolFromSmiles(fields[0])
             if molecule is not None:
-                molecules.append(molecule)
-    return molecules
+                result.append(fields[0])
+    return result
 
 
-def stereoisomers(molecules: list[Chem.Mol], per_molecule: int = 4) -> list[Chem.Mol]:
+def isomers_of(smiles: str, per_molecule: int = 4) -> list[str]:
+    molecule = Chem.MolFromSmiles(smiles)
+    if len(Chem.FindPotentialStereo(molecule)) == 0:
+        return []
     options = StereoEnumerationOptions(
         maxIsomers=per_molecule, unique=True, onlyUnassigned=True
     )
     result = []
-    for molecule in molecules:
-        if len(Chem.FindPotentialStereo(molecule)) == 0:
-            continue
-        for isomer in EnumerateStereoisomers(molecule, options=options):
-            reread = Chem.MolFromSmiles(Chem.MolToSmiles(isomer))
-            if reread is not None:
-                result.append(reread)
+    for isomer in EnumerateStereoisomers(molecule, options=options):
+        isomer_smiles = Chem.MolToSmiles(isomer)
+        if Chem.MolFromSmiles(isomer_smiles) is not None:
+            result.append(isomer_smiles)
     return result
 
 
-def input_smiles(molecules: list[Chem.Mol]) -> list[str]:
-    """Canonical and randomised SMILES of every molecule."""
-    smiles = []
-    for molecule in molecules:
-        smiles.append(Chem.MolToSmiles(molecule))
+def input_smiles(smiles: list[str]) -> list[str]:
+    """Canonical and randomised SMILES of every molecule (RDKit's random
+    SMILES repeat from run to run when made in one process, in order)."""
+    result = []
+    for text in smiles:
+        molecule = Chem.MolFromSmiles(text)
+        result.append(Chem.MolToSmiles(molecule))
         for _ in range(N_RANDOM):
-            smiles.append(Chem.MolToSmiles(molecule, doRandom=True))
-    return smiles
-
-
-def run_ours(smiles: list[str]) -> list[list[str]]:
-    output = subprocess.run(
-        [EXECUTABLE],
-        input="\n".join(smiles),
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [line.split("\t") for line in output.splitlines()]
+            result.append(Chem.MolToSmiles(molecule, doRandom=True))
+    return result
 
 
 def parse_labels(text: str) -> dict[str, str]:
@@ -127,12 +111,39 @@ def rdkit_exact_labels(molecule: Chem.Mol) -> dict[str, str] | None:
     return labels
 
 
-def check(title: str, molecules: list[Chem.Mol]) -> None:
-    smiles = input_smiles(molecules)
+def compare(job: tuple[str, list[str]]) -> tuple[list[tuple], dict[str, int], float]:
+    """For one input and its row of our output: failures, counts to add,
+    and the seconds rdCIPLabeler took."""
+    text, row = job
+    if len(row) > 1 and row[1] == "ERROR":
+        return [("error", text, row[2])], {"errors": 1}, 0.0
+    ours_legacy = parse_labels(row[1] if len(row) > 1 else "")
+    ours_exact = parse_labels(row[2] if len(row) > 2 else "")
+    molecule = Chem.MolFromSmiles(text)
+    failures = []
+    counts = {}
+    theirs_legacy = rdkit_legacy_labels(molecule)
+    counts["legacy labels"] = len(theirs_legacy)
+    if ours_legacy != theirs_legacy:
+        counts["legacy differ"] = 1
+        failures.append(("legacy", text, ours_legacy, theirs_legacy))
     start = time.perf_counter()
-    rows = run_ours(smiles)
-    ours_seconds = time.perf_counter() - start
-    assert len(rows) == len(smiles)
+    theirs_exact = rdkit_exact_labels(molecule)
+    seconds = time.perf_counter() - start
+    if theirs_exact is None:
+        counts["rdkit gave up"] = 1
+        return failures, counts, seconds
+    counts["exact labels"] = len(theirs_exact)
+    if ours_exact != theirs_exact:
+        counts["exact differ"] = 1
+        failures.append(("exact", text, ours_exact, theirs_exact))
+    return failures, counts, seconds
+
+
+def check(title: str, molecules: list[str], executable: str, pool, jobs: int) -> None:
+    smiles = input_smiles(molecules)
+    output, ours_seconds = checklib.run_lines([executable], smiles, jobs)
+    rows = [line.split("\t") for line in output]
     counts = {
         "inputs": len(smiles),
         "errors": 0,
@@ -144,29 +155,13 @@ def check(title: str, molecules: list[Chem.Mol]) -> None:
     }
     rdkit_seconds = 0.0
     failures = []
-    for text, row in zip(smiles, rows):
-        if len(row) > 1 and row[1] == "ERROR":
-            counts["errors"] += 1
-            failures.append(("error", text, row[2]))
-            continue
-        ours_legacy = parse_labels(row[1] if len(row) > 1 else "")
-        ours_exact = parse_labels(row[2] if len(row) > 2 else "")
-        molecule = Chem.MolFromSmiles(text)
-        theirs_legacy = rdkit_legacy_labels(molecule)
-        counts["legacy labels"] += len(theirs_legacy)
-        if ours_legacy != theirs_legacy:
-            counts["legacy differ"] += 1
-            failures.append(("legacy", text, ours_legacy, theirs_legacy))
-        start = time.perf_counter()
-        theirs_exact = rdkit_exact_labels(molecule)
-        rdkit_seconds += time.perf_counter() - start
-        if theirs_exact is None:
-            counts["rdkit gave up"] += 1
-            continue
-        counts["exact labels"] += len(theirs_exact)
-        if ours_exact != theirs_exact:
-            counts["exact differ"] += 1
-            failures.append(("exact", text, ours_exact, theirs_exact))
+    for found, added, seconds in checklib.parallel_map(
+        pool, compare, list(zip(smiles, rows)), 50
+    ):
+        failures += found
+        for key, value in added.items():
+            counts[key] += value
+        rdkit_seconds += seconds
     print(f"== {title}")
     print(counts)
     print(
@@ -178,15 +173,14 @@ def check(title: str, molecules: list[Chem.Mol]) -> None:
 
 
 def main() -> None:
-    path = (
-        sys.argv[1]
-        if len(sys.argv) > 1
-        else os.path.join(RDConfig.RDDataDir, "NCI", "first_5K.smi")
-    )
-    build()
-    molecules = load_molecules(path)
-    check("NCI set", molecules)
-    check("stereoisomers", stereoisomers(molecules))
+    args = checklib.argument_parser(__doc__).parse_args()
+    executable = checklib.build("ciplabels")
+    molecules = load_smiles(checklib.smiles_file(args))
+    with checklib.make_pool(args.jobs) as pool:
+        check("NCI set", molecules, executable, pool, args.jobs)
+        isomers = checklib.parallel_map(pool, isomers_of, molecules, 20)
+        stereo = [isomer for found in isomers for isomer in found]
+        check("stereoisomers", stereo, executable, pool, args.jobs)
 
 
 if __name__ == "__main__":

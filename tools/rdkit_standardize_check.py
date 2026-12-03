@@ -4,8 +4,8 @@
 # ///
 """Compare our molecule clean-up functions with RDKit's.
 
-Usage: uv run tools/rdkit_standardize_check.py [smiles_file]
-(defaults to RDKit's bundled NCI first_5K.smi). Builds examples/standardize.
+Usage: uv run tools/rdkit_standardize_check.py [smiles_file] [--jobs N]
+[--no-cache] (defaults to RDKit's bundled NCI first_5K.smi). Builds examples/standardize.
 
 Input sets, each written as RDKit's canonical SMILES and as randomised
 SMILES:
@@ -30,16 +30,17 @@ Further input sets exercise those: NCI molecules with an acidic group
 ionised (for the reionizer), with a metal bonded to them, charge-separated
 and other forms the normalization rules change, and lone metal and
 chlorine atoms.
+
+RDKit's results are cached (see tools/checklib.py); its timings are those
+of the run that filled the cache, summed over processes (use --jobs 1
+--no-cache to compare speeds).
 """
 
-import os
 import random
-import subprocess
-import sys
 import time
 from collections.abc import Callable
 
-from rdkit import Chem, RDConfig, RDLogger
+from rdkit import Chem, RDLogger
 from rdkit.Chem.EnumerateStereoisomers import (
     EnumerateStereoisomers,
     StereoEnumerationOptions,
@@ -47,10 +48,10 @@ from rdkit.Chem.EnumerateStereoisomers import (
 from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
+import checklib
+
 RDLogger.DisableLog("rdApp.*")
 N_RANDOM = 1
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXECUTABLE = os.path.join(ROOT, "examples", "standardize")
 
 COUNTER_IONS_AND_SOLVENTS = [
     "[Na+]",
@@ -155,12 +156,6 @@ HAND_PICKED = [
     "Cl.Cl",
     "[Na+]",
 ]
-
-
-def build() -> None:
-    source = os.path.join(ROOT, "examples", "standardize.nim")
-    command = ["nim", "c", "-d:release", "--hints:off", f"--path:{ROOT}/src"]
-    subprocess.run(command + ["-o:" + EXECUTABLE, source], check=True)
 
 
 def load_molecules(path: str) -> list[Chem.Mol]:
@@ -451,24 +446,15 @@ NORMALIZER_HAND_PICKED = [
 
 
 def input_smiles(molecules: list[Chem.Mol]) -> list[str]:
-    """Canonical and randomised SMILES of every molecule."""
+    """Canonical and randomised SMILES of every molecule (RDKit's random
+    SMILES repeat from run to run when made in one process, in order, so
+    RDKit's results can be cached)."""
     smiles = []
     for molecule in molecules:
         smiles.append(Chem.MolToSmiles(molecule))
         for _ in range(N_RANDOM):
             smiles.append(Chem.MolToSmiles(molecule, doRandom=True))
     return smiles
-
-
-def run_ours(smiles: list[str]) -> list[list[str]]:
-    output = subprocess.run(
-        [EXECUTABLE],
-        input="\n".join(smiles),
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [line.split("\t") for line in output.splitlines()]
 
 
 def normalised(smiles: str) -> str:
@@ -538,11 +524,13 @@ COLUMNS: list[tuple[str, Callable[[Chem.Mol], Chem.Mol]]] = [
 COLUMN_NAMES = [name for name, _ in COLUMNS]
 
 
-def rdkit_results(molecule: Chem.Mol, timings: dict[str, float]) -> list[str | None]:
+def rdkit_results(text: str) -> tuple[list[str | None], list[float]]:
     """RDKit's result for each column, as normalised SMILES (None if RDKit
-    failed)."""
+    failed), and the seconds each took."""
+    molecule = Chem.MolFromSmiles(text)
     results = []
-    for column, function in COLUMNS:
+    seconds = []
+    for _, function in COLUMNS:
         start = time.perf_counter()
         try:
             output = function(Chem.Mol(molecule))
@@ -555,42 +543,63 @@ def rdkit_results(molecule: Chem.Mol, timings: dict[str, float]) -> list[str | N
             results.append(normalised(Chem.MolToSmiles(output, allHsExplicit=True)))
         except Exception:
             results.append(None)
-        timings[column] = timings.get(column, 0.0) + time.perf_counter() - start
-    return results
+        seconds.append(time.perf_counter() - start)
+    return results, seconds
 
 
-def check(title: str, molecules: list[Chem.Mol]) -> None:
+def compare(
+    job: tuple[str, list[str], list[str | None]],
+) -> tuple[list[tuple], int, int]:
+    """For one input, its row of our output and RDKit's results: the
+    failures, the results RDKit failed to give, and the RDKit results that
+    are not valid molecules."""
+    text, row, theirs = job
+    if len(row) > 1 and row[1] == "ERROR":
+        return [("error", text, row[2])], 0, 0
+    failures = []
+    rdkit_failures = 0
+    rdkit_invalid = 0
+    for column, ours, expected in zip(COLUMN_NAMES, row[1:], theirs):
+        if expected is None:
+            rdkit_failures += 1
+            continue
+        ours = normalised(ours)
+        if expected.startswith("unsanitized:") and not ours.startswith("unsanitized:"):
+            # RDKit's result isn't a valid molecule (e.g. Uncharger
+            # protonating an aromatic C- so the ring can't be kekulized)
+            rdkit_invalid += 1
+            continue
+        if ours != expected:
+            failures.append((column, text, ours, expected))
+    return failures, rdkit_failures, rdkit_invalid
+
+
+def check(title: str, molecules: list[Chem.Mol], executable: str, pool, args) -> None:
     smiles = input_smiles(molecules)
-    start = time.perf_counter()
-    rows = run_ours(smiles)
-    ours_seconds = time.perf_counter() - start
-    assert len(rows) == len(smiles)
+    output, ours_seconds = checklib.run_lines([executable], smiles, args.jobs)
+    rows = [line.split("\t") for line in output]
+    rdkit = checklib.cached(
+        "standardize-v1", rdkit_results, smiles, pool, not args.no_cache, 20
+    )
+    jobs = [(text, row, theirs) for text, row, (theirs, _) in zip(smiles, rows, rdkit)]
     differences = {column: 0 for column in COLUMN_NAMES}
     errors = 0
     rdkit_failures = 0
     rdkit_invalid = 0
-    timings: dict[str, float] = {}
     failures = []
-    for text, row in zip(smiles, rows):
-        if len(row) > 1 and row[1] == "ERROR":
-            errors += 1
-            failures.append(("error", text, row[2]))
-            continue
-        theirs = rdkit_results(Chem.MolFromSmiles(text), timings)
-        for column, ours, expected in zip(COLUMN_NAMES, row[1:], theirs):
-            if expected is None:
-                rdkit_failures += 1
-                continue
-            if expected.startswith("unsanitized:") and not normalised(ours).startswith(
-                "unsanitized:"
-            ):
-                # RDKit's result isn't a valid molecule (e.g. Uncharger
-                # protonating an aromatic C- so the ring can't be kekulized)
-                rdkit_invalid += 1
-                continue
-            if normalised(ours) != expected:
-                differences[column] += 1
-                failures.append((column, text, normalised(ours), expected))
+    for found, failed, invalid in checklib.parallel_map(pool, compare, jobs, 20):
+        rdkit_failures += failed
+        rdkit_invalid += invalid
+        for failure in found:
+            if failure[0] == "error":
+                errors += 1
+            else:
+                differences[failure[0]] += 1
+            failures.append(failure)
+    timings = [0.0] * len(COLUMNS)
+    for text, row, (_, seconds) in zip(smiles, rows, rdkit):
+        if not (len(row) > 1 and row[1] == "ERROR"):
+            timings = [total + s for total, s in zip(timings, seconds)]
     print(f"== {title}: {len(smiles)} inputs, {errors} errors")
     print("differences:", differences)
     if rdkit_failures:
@@ -598,7 +607,7 @@ def check(title: str, molecules: list[Chem.Mol]) -> None:
     if rdkit_invalid:
         print("RDKit results that are not valid molecules:", rdkit_invalid)
     rdkit_seconds = ", ".join(
-        f"{column} {seconds:.2f} s" for column, seconds in timings.items()
+        f"{column} {seconds:.2f} s" for column, seconds in zip(COLUMN_NAMES, timings)
     )
     print(f"ours (all columns, with parsing and writing) {ours_seconds:.2f} s")
     print(f"RDKit: {rdkit_seconds}")
@@ -610,22 +619,30 @@ def check(title: str, molecules: list[Chem.Mol]) -> None:
 
 
 def main() -> None:
-    path = (
-        sys.argv[1]
-        if len(sys.argv) > 1
-        else os.path.join(RDConfig.RDDataDir, "NCI", "first_5K.smi")
-    )
-    build()
+    args = checklib.argument_parser(__doc__).parse_args()
+    executable = checklib.build("standardize")
     generator = random.Random(1)
-    molecules = load_molecules(path)
-    check("NCI set", molecules)
-    check("mixtures", mixtures(molecules, generator))
-    check("charged forms", charged_forms(molecules, generator))
-    check("ionised acids", ionised_forms(molecules, generator))
-    check("metal complexes", metal_complexes(molecules, generator))
-    check("normalizer cases", from_smiles_list(NORMALIZER_HAND_PICKED))
-    check("isotopes", isotope_forms(molecules, generator))
-    check("stereoisomers", stereoisomers(molecules))
+    molecules = load_molecules(checklib.smiles_file(args))
+    with checklib.make_pool(args.jobs) as pool:
+        check("NCI set", molecules, executable, pool, args)
+        check("mixtures", mixtures(molecules, generator), executable, pool, args)
+        check(
+            "charged forms", charged_forms(molecules, generator), executable, pool, args
+        )
+        check(
+            "ionised acids", ionised_forms(molecules, generator), executable, pool, args
+        )
+        check(
+            "metal complexes",
+            metal_complexes(molecules, generator),
+            executable,
+            pool,
+            args,
+        )
+        normalizer_cases = from_smiles_list(NORMALIZER_HAND_PICKED)
+        check("normalizer cases", normalizer_cases, executable, pool, args)
+        check("isotopes", isotope_forms(molecules, generator), executable, pool, args)
+        check("stereoisomers", stereoisomers(molecules), executable, pool, args)
 
 
 if __name__ == "__main__":
