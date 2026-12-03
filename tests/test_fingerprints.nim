@@ -177,3 +177,100 @@ suite "chiral Morgan fingerprints":
     # without stereo, chirality changes nothing
     let plain = parseSmiles("CC(=O)Oc1ccccc1C(=O)O")
     check ids(plain.morganCounts(includeChirality = true)) == ids(plain.morganCounts)
+
+proc sortedCounts[K](c: CountTable[K]): seq[(K, int)] =
+  result = toSeq(c.pairs)
+  result.sort()
+
+proc piCounts(smiles: string): seq[int] =
+  let m = parseSmiles(smiles)
+  toSeq(0 ..< m.numAtoms).mapIt(numPiElectrons(m, it))
+
+suite "pi electrons":
+  # from RDKit's GetNumPiElectrons
+  test "as RDKit counts them":
+    check piCounts("CC(=O)O") == @[0, 1, 1, 0]
+    check piCounts("CC#N") == @[0, 2, 2]
+    check piCounts("C=C=O") == @[1, 2, 1]
+    check piCounts("c1ccccc1") == @[1, 1, 1, 1, 1, 1]
+    # sp3 sulfur: its S=O bonds don't count on it
+    check piCounts("CS(C)=O") == @[0, 0, 0, 1]
+    check piCounts("CS(C)(=O)=O") == @[0, 0, 0, 1, 1]
+
+suite "atom-pair and torsion fingerprints":
+  # values from RDKit's GetAtomPairGenerator / GetTopologicalTorsionGenerator
+  test "same codes as RDKit":
+    check atomPairCounts(parseSmiles("CCO")).sortedCounts ==
+      @[(558113'u32, 1), (1590306'u32, 1), (1590337'u32, 1)]
+    check topologicalTorsionCounts(parseSmiles("CCCO")).sortedCounts ==
+      @[(12893306912'u64, 1)]
+    # a three-membered ring is a torsion too, back to its first atom
+    check topologicalTorsionCounts(parseSmiles("CC1CC1")).sortedCounts ==
+      @[(4437590560'u64, 2), (4571807778'u64, 1)]
+
+  test "same bits as RDKit":
+    check toSeq(atomPairFingerprint(parseSmiles("CCO"), nBits = 64).onBits) == @[60, 61]
+    check toSeq(topologicalTorsionFingerprint(parseSmiles("CCCCO"), nBits = 64).onBits) ==
+      @[0, 1]
+
+  test "count simulation sets more bits for repeated features":
+    let m = parseSmiles("CCCCCCCC")
+    check atomPairFingerprint(m).count >
+      atomPairFingerprint(m, countSimulation = false).count
+
+  test "chirality only with includeChirality":
+    let r = parseSmiles("N[C@@H](C)C(=O)O")
+    let s = parseSmiles("N[C@H](C)C(=O)O")
+    check r.atomPairCounts == s.atomPairCounts
+    check r.atomPairCounts(includeChirality = true) !=
+      s.atomPairCounts(includeChirality = true)
+    check r.topologicalTorsionCounts(includeChirality = true) !=
+      s.topologicalTorsionCounts(includeChirality = true)
+    # as in RDKit, the hash folded to 512 slots loses R/S
+    check r.atomPairFingerprint(includeChirality = true) ==
+      s.atomPairFingerprint(includeChirality = true)
+
+  test "count similarity on 64-bit torsion codes":
+    let a = topologicalTorsionCounts(parseSmiles("CCCCO"))
+    check tanimoto(a, a) == 1.0
+
+  test "bad arguments":
+    expect ValueError:
+      discard atomPairCounts(parseSmiles("CCO"), maxDistance = 31)
+    expect ValueError:
+      discard atomPairFingerprint(parseSmiles("CCO"), nBits = 4)
+
+suite "RDKit path fingerprint":
+  # values from RDKit's GetRDKitFPGenerator
+  test "same IDs and bits as RDKit":
+    check rdkitCounts(parseSmiles("CCO")).sortedCounts ==
+      @[
+        (54413874'u32, 1),
+        (986785516'u32, 1),
+        (1135572127'u32, 1),
+        (1524090560'u32, 1),
+        (4274652475'u32, 1),
+        (4275705116'u32, 1),
+      ]
+    check toSeq(rdkitFingerprint(parseSmiles("CCO"), nBits = 64).onBits) ==
+      @[0, 28, 31, 44, 50, 59]
+
+  test "one bit per feature, linear paths":
+    let m = parseSmiles("CC(C)C")
+    check rdkitCounts(m, nBitsPerFeature = 1).len < rdkitCounts(m).len
+    # isobutane's 3-bond star is a subgraph but not a linear path
+    check rdkitCounts(m, branchedPaths = false, nBitsPerFeature = 1).len <
+      rdkitCounts(m, nBitsPerFeature = 1).len
+
+suite "MACCS keys":
+  # from RDKit's MACCSkeys.GenMACCSKeys
+  test "same keys as RDKit":
+    check toSeq(maccsKeys(parseSmiles("CC(=O)Oc1ccccc1C(=O)O")).onBits) ==
+      @[
+        89, 113, 123, 126, 127, 136, 139, 140, 143, 144, 146, 150, 152, 154, 157, 159,
+        160, 162, 163, 164, 165,
+      ]
+    # two aromatic rings (125), a sodium (35), several fragments (166)
+    check toSeq(maccsKeys(parseSmiles("c1ccccc1.c1ccncc1.[Na+].[Cl-]")).onBits) ==
+      @[35, 44, 49, 65, 98, 103, 121, 125, 134, 137, 145, 161, 162, 163, 165, 166]
+    check maccsKeys(Mol()).count == 0 and maccsKeys(Mol()).len == 167

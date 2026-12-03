@@ -1,7 +1,7 @@
 ## Fixed-length bit vectors (folded fingerprints) and similarity measures,
 ## for bit vectors and for sparse count vectors (unfolded fingerprints,
-## `CountTable[uint32]`). Following RDKit, every similarity of two empty
-## fingerprints is 0.
+## `CountTable[uint32]` or, for topological torsions, `CountTable[uint64]`).
+## Following RDKit, every similarity of two empty fingerprints is 0.
 
 import std/[bitops, tables, math]
 
@@ -143,7 +143,7 @@ func tversky*(a, b: BitVect, alpha, beta: float): float =
   let c = commonCount(a, b).float
   ratio(c, alpha * (a.count.float - c) + beta * (b.count.float - c) + c)
 
-func countSums(a, b: CountTable[uint32]): (int, int, int) =
+func countSums[K](a, b: CountTable[K]): (int, int, int) =
   ## (sum of a, sum of b, sum of the per-key minimum)
   var (sa, sb, common) = (0, 0, 0)
   for k, n in a:
@@ -153,17 +153,17 @@ func countSums(a, b: CountTable[uint32]): (int, int, int) =
     sb += n
   (sa, sb, common)
 
-func tanimoto*(a, b: CountTable[uint32]): float =
+func tanimoto*[K](a, b: CountTable[K]): float =
   ## For count fingerprints: Σ min / (Σ a + Σ b − Σ min).
   let (sa, sb, common) = countSums(a, b)
   ratio(common.float, (sa + sb - common).float)
 
-func dice*(a, b: CountTable[uint32]): float =
+func dice*[K](a, b: CountTable[K]): float =
   ## For count fingerprints: 2 Σ min / (Σ a + Σ b).
   let (sa, sb, common) = countSums(a, b)
   ratio(2.0 * common.float, (sa + sb).float)
 
-func bulkTanimoto*[T: BitVect | CountTable[uint32]](
+func bulkTanimoto*[T: BitVect | CountTable[uint32] | CountTable[uint64]](
     query: T, fps: openArray[T]
 ): seq[float] =
   ## Tanimoto similarity of `query` to each of `fps`.

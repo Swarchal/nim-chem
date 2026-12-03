@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["rdkit"]
 # ///
-"""Cross-check Morgan fingerprints against RDKit.
+"""Cross-check fingerprints against RDKit.
 
 Usage: uv run tools/rdkit_fingerprint_check.py [smiles_file] [--jobs N]
 (defaults to RDKit's bundled NCI first_5K.smi). Builds examples/fingerprint.
@@ -14,6 +14,13 @@ compares, molecule by molecule:
     and with chirality (RDKit's default, legacy, stereo perception),
   * folded bit fingerprints (radius 2, 2048 and 1024 bits, without and
     with chirality),
+  * per-atom pi electron counts and MACCS keys,
+  * atom-pair and topological-torsion fingerprints: unfolded and folded
+    counts, bits with and without count simulation, without and with
+    chirality,
+  * RDKit path fingerprints: unfolded counts and bits, with the default
+    settings and with shorter, linear, hydrogen-free or bond-order-free
+    paths,
 and on edge cases (all isotopes RDKit knows and some it doesn't, labelled
 dummy atoms, molecules with over 1,000 atoms matching a feature pattern),
 plus similarities between random pairs (Tanimoto, Dice, cosine, Tversky),
@@ -27,6 +34,7 @@ from collections import Counter
 
 from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import rdFingerprintGenerator as G
+from rdkit.Chem import MACCSkeys
 from rdkit.Chem import rdMolDescriptors as D
 from rdkit.Chem.EnumerateStereoisomers import (
     EnumerateStereoisomers,
@@ -38,7 +46,7 @@ import checklib
 RDLogger.DisableLog("rdApp.*")
 
 # The comparisons made for every molecule: (name, our example's arguments,
-# kind, radius, number of bits, features, chirality)
+# kind, options)
 MODES = []
 for _features in [False, True]:
     _tag = "feature" if _features else "connectivity"
@@ -48,10 +56,7 @@ for _features in [False, True]:
             f"{_tag} invariants",
             ["invariants", *_flags],
             "invariants",
-            0,
-            0,
-            _features,
-            False,
+            {"features": _features},
         )
     )
     for _radius in range(4):
@@ -59,11 +64,8 @@ for _features in [False, True]:
             (
                 f"{_tag} counts r{_radius}",
                 ["counts", str(_radius), *_flags],
-                "counts",
-                _radius,
-                0,
-                _features,
-                False,
+                "morgan counts",
+                {"radius": _radius, "features": _features, "chiral": False},
             )
         )
 for _features in [False, True]:
@@ -74,11 +76,8 @@ for _features in [False, True]:
             (
                 f"{_tag} counts r{_radius}",
                 ["counts", str(_radius), *_flags],
-                "counts",
-                _radius,
-                0,
-                _features,
-                True,
+                "morgan counts",
+                {"radius": _radius, "features": _features, "chiral": True},
             )
         )
 for _bits in [2048, 1024]:
@@ -87,17 +86,71 @@ for _bits in [2048, 1024]:
             (
                 f"{'chiral ' if _chiral else ''}bits {_bits}",
                 ["bits", "2", str(_bits), *(["--chiral"] if _chiral else [])],
-                "bits",
-                2,
-                _bits,
-                False,
-                _chiral,
+                "morgan bits",
+                {"bits": _bits, "chiral": _chiral},
             )
         )
+MODES.append(("pi electrons", ["pi"], "pi", {}))
+MODES.append(("MACCS keys", ["maccs"], "maccs", {}))
+for _kind in ["atom pair", "torsion"]:
+    _short = "ap" if _kind == "atom pair" else "tt"
+    for _chiral in [False, True]:
+        _flags = ["--chiral"] if _chiral else []
+        _tag = f"{'chiral ' if _chiral else ''}{_kind}"
+        for _bits in [0, 2048]:
+            MODES.append(
+                (
+                    f"{_tag} counts {_bits or 'unfolded'}",
+                    [f"{_short}counts", str(_bits), *_flags],
+                    f"{_kind} counts",
+                    {"bits": _bits, "chiral": _chiral},
+                )
+            )
+        for _bits, _simulation in [(2048, True), (1024, True), (2048, False)]:
+            MODES.append(
+                (
+                    f"{_tag} bits {_bits}{'' if _simulation else ' no count simulation'}",
+                    [f"{_short}bits", str(_bits), *_flags]
+                    + ([] if _simulation else ["--nosim"]),
+                    f"{_kind} bits",
+                    {"bits": _bits, "chiral": _chiral, "simulation": _simulation},
+                )
+            )
+for _path_options in [
+    {},
+    {"maxPath": 5},
+    {"branchedPaths": False},
+    {"useHs": False},
+    {"useBondOrder": False},
+]:
+    _path_args = [str(_path_options.get("maxPath", 7))]
+    _path_args += ["--linear"] if "branchedPaths" in _path_options else []
+    _path_args += ["--noHs"] if "useHs" in _path_options else []
+    _path_args += ["--nobondorder"] if "useBondOrder" in _path_options else []
+    _tag = " ".join(f"{k}={v}" for k, v in _path_options.items())
+    MODES.append(
+        (
+            f"RDKit path counts {_tag}".strip(),
+            ["rdkitcounts", *_path_args, "0"],
+            "rdkit counts",
+            {"bits": 0, **_path_options},
+        )
+    )
+    MODES.append(
+        (
+            f"RDKit path bits {_tag}".strip(),
+            ["rdkitbits", *_path_args, "2048"],
+            "rdkit bits",
+            {"bits": 2048, **_path_options},
+        )
+    )
+MODES.append(
+    ("RDKit path bits 1024", ["rdkitbits", "7", "1024"], "rdkit bits", {"bits": 1024})
+)
 
 
 @functools.cache
-def generator(radius: int, bits: int, features: bool, chiral: bool):
+def morgan_generator(radius: int, bits: int, features: bool, chiral: bool):
     """An RDKit Morgan generator, made once per process."""
     invariants = G.GetMorganFeatureAtomInvGen() if features else None
     if bits:
@@ -107,10 +160,56 @@ def generator(radius: int, bits: int, features: bool, chiral: bool):
     )
 
 
+@functools.cache
+def other_generator(kind: str, options: tuple):
+    """An RDKit atom-pair, torsion or path generator, made once per process."""
+    options = dict(options)
+    bits = options.pop("bits", 0) or 2048
+    if kind.startswith("atom pair"):
+        return G.GetAtomPairGenerator(
+            includeChirality=options["chiral"],
+            countSimulation=options.get("simulation", True),
+            fpSize=bits,
+        )
+    if kind.startswith("torsion"):
+        return G.GetTopologicalTorsionGenerator(
+            includeChirality=options["chiral"],
+            countSimulation=options.get("simulation", True),
+            fpSize=bits,
+        )
+    return G.GetRDKitFPGenerator(fpSize=bits, **options)
+
+
 def parse_counts(line: str) -> dict[int, int]:
     if not line:
         return {}
     return {int(k): int(v) for k, v in (x.split(":") for x in line.split())}
+
+
+def rdkit_result(kind: str, options: dict, molecule):
+    """RDKit's answer for one comparison, in the form our example prints."""
+    if kind == "invariants":
+        if options["features"]:
+            return list(D.GetFeatureInvariants(molecule))
+        return list(D.GetConnectivityInvariants(molecule))
+    if kind == "morgan counts":
+        generator = morgan_generator(
+            options["radius"], 0, options["features"], options["chiral"]
+        )
+        return generator.GetSparseCountFingerprint(molecule).GetNonzeroElements()
+    if kind == "morgan bits":
+        generator = morgan_generator(2, options["bits"], False, options["chiral"])
+        return list(generator.GetFingerprint(molecule).GetOnBits())
+    if kind == "pi":
+        return [Chem.GetNumPiElectrons(atom) for atom in molecule.GetAtoms()]
+    if kind == "maccs":
+        return list(MACCSkeys.GenMACCSKeys(molecule).GetOnBits())
+    generator = other_generator(kind, tuple(sorted(options.items())))
+    if kind.endswith("bits"):
+        return list(generator.GetFingerprint(molecule).GetOnBits())
+    if options["bits"]:
+        return generator.GetCountFingerprint(molecule).GetNonzeroElements()
+    return generator.GetSparseCountFingerprint(molecule).GetNonzeroElements()
 
 
 def compare(job: tuple[str, list[str]]) -> list[tuple[str, tuple] | None]:
@@ -119,32 +218,16 @@ def compare(job: tuple[str, list[str]]) -> list[tuple[str, tuple] | None]:
     smiles, rows = job
     molecule = Chem.MolFromSmiles(smiles)
     outcomes = []
-    for (name, _, kind, radius, bits, features, chiral), row in zip(MODES, rows):
+    for (name, _, kind, options), row in zip(MODES, rows):
         if row.startswith("ERROR"):
-            # (as before: errors are counted where invariants are compared)
+            # (errors are counted once, where invariants are compared)
             outcomes.append(("error", (smiles, row)) if kind == "invariants" else None)
             continue
-        if kind == "invariants":
-            ours = [int(x) for x in row.split()]
-            theirs = list(
-                D.GetFeatureInvariants(molecule)
-                if features
-                else D.GetConnectivityInvariants(molecule)
-            )
-        elif kind == "counts":
+        if kind.endswith("counts"):
             ours = parse_counts(row)
-            theirs = (
-                generator(radius, 0, features, chiral)
-                .GetSparseCountFingerprint(molecule)
-                .GetNonzeroElements()
-            )
         else:
             ours = [int(x) for x in row.split()]
-            theirs = list(
-                generator(radius, bits, False, chiral)
-                .GetFingerprint(molecule)
-                .GetOnBits()
-            )
+        theirs = rdkit_result(kind, options, molecule)
         outcomes.append(None if ours == theirs else (name, (smiles, ours, theirs)))
     return outcomes
 
@@ -164,7 +247,11 @@ def isomers_of(smiles: str) -> list[str]:
 def edge_cases() -> list[str]:
     """Every isotope RDKit has a mass for, and mass numbers outside its
     table, on an atom bonded to carbon; labelled dummy atoms (attachment
-    points); molecules with over 1,000 atoms matching a feature pattern."""
+    points); molecules with over 1,000 atoms matching a feature pattern;
+    every element double-bonded to carbon and as a bare ion; atoms whose
+    pi electrons depend on RDKit's hybridization (hypervalent and
+    three-coordinate S, P, Cl, Se, radicals, charges, explicit hydrogen
+    atoms, stereo tags); small rings for torsions."""
     table = Chem.GetPeriodicTable()
     edge = []
     for z in range(1, 119):
@@ -174,6 +261,69 @@ def edge_cases() -> list[str]:
                 edge.append(f"C[{a}{symbol}]")
     edge += [f"[{a}*]C(=O)O" for a in range(1, 60)] + ["[16*]c1ccccc1", "*CC[2*]"]
     edge += [".".join(["c1ccccc1"] * 200), ".".join(["CC(=O)O"] * 400), "C" * 1500]
+    for z in range(1, 119):
+        symbol = table.GetElementSymbol(z)
+        edge += [f"C=[{symbol}]", f"C=[{symbol}]C", f"C#[{symbol}]", f"[{symbol}+]"]
+    edge += [
+        "CS(C)=O",
+        "CS(=O)(=O)C",
+        "C[S@](=O)c1ccccc1",
+        "C[S@@+]([O-])c1ccccc1",
+        "[O-][Cl](=O)=O",
+        "O=[Cl](=O)(=O)[O-]",
+        "O=[Se](C)C",
+        "CP(=O)(C)C",
+        "C=P(C)(C)C",
+        "OS(=O)O",
+        "O=S(Cl)Cl",
+        "FS(F)(F)(F)C=C",
+        "C=S=O",
+        "C=[S+]C",
+        "C[CH2]",
+        "[CH2]=C",
+        "[CH]=C",
+        "[C]=C",
+        "C#[C]",
+        "[B]=C",
+        "[BH]=C",
+        "C=[C-]C",
+        "C=[N+]=[N-]",
+        "C=[O+]C",
+        "C[N+](C)(C)[O-]",
+        "C=[N+]([O-])C",
+        "O=[N+]([O-])c1ccccc1",
+        "O=N(=O)c1ccccc1",
+        "[O-][n+]1ccccc1",
+        "[H]C([H])([H])C=O",
+        "[2H]C([2H])=O",
+        "[H][H]",
+        "[H]",
+        "[H]O[H]",
+        "C=C=O",
+        "O=C=O",
+        "S=C=S",
+        "C=C=C",
+        "[Fe]C=O",
+        "[Na+].[O-]C=O",
+        "C1CC1",
+        "C1=CC1",
+        "OC1CC1C=O",
+        "C12CC1C2",
+        "C1CC2CC12",
+        "c1cc2ccc1C2",
+        "N[C@@H](C)C(=O)O",
+        "F[C@H](Cl)C=C",
+        "C[C@H]1CC[C@@H](C)CC1",
+        "C/C=C/C",
+        "C/C=C\\C",
+        "[C@H](F)(Cl)Br",
+        "[C@@](C)(=O)",
+        "[Si]=C",
+        "c1ccc2c(c1)[nH]c1ccccc12",
+        "c1ccsc1",
+        "c1cc[o+]cc1",
+        "[cH-]1cccc1",
+    ]
     return [x for x in edge if Chem.MolFromSmiles(x) is not None]
 
 

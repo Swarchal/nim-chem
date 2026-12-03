@@ -20,7 +20,7 @@ import std/[tables, sets, algorithm, bitops]
 import
   ./[
     mol, elements, valence, rings, query, smarts, substruct, bitvect, rdkitdata,
-    ciplabels, legacycip,
+    ciplabels, legacycip, fphash,
   ]
 
 type MorganEnv* =
@@ -28,20 +28,6 @@ type MorganEnv* =
     ## One environment: its bit ID (before folding), centre atom and radius.
     id: uint32
     atom, radius: int
-
-func hashCombine(seed: var uint32, v: uint32) {.inline.} =
-  ## boost::hash_combine, as RDKit uses it (on 32-bit values).
-  seed = seed xor (v + 0x9e3779b9'u32 + (seed shl 6) + (seed shr 2))
-
-func rdkitBondType(o: BondOrder): uint32 =
-  ## RDKit's `Bond::BondType` numbering.
-  case o
-  of boNone: 0
-  of boSingle: 1
-  of boDouble: 2
-  of boTriple: 3
-  of boQuadruple: 4
-  of boAromatic: 12
 
 func massShift(a: Atom): int =
   ## RDKit's whole-number mass difference of an atom from its element's
