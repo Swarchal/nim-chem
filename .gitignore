@@ -5,3 +5,7 @@ tests/*
 !tests/config.nims
 examples/*
 !examples/*.nim
+
+# python caches
+__pycache__/
+.ruff_cache/
