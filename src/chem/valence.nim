@@ -5,6 +5,9 @@
 ## Aromatic bonds count as 1; an aromatic atom gains one extra valence unit
 ## (from the pi system) when that still fits its lowest default valence. This
 ## approximates the Kekulé form without performing Kekulization.
+##
+## Valences follow simple default lists, so some valid structures are
+## rejected, e.g. Mg with four bonds in chelate complexes.
 
 import ./[mol, elements]
 

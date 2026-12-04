@@ -13,6 +13,15 @@
 ## unwritten bond means single or aromatic. Branches, ring closures and `.`
 ## work as in SMILES. Component-level grouping (`(C).(C)`) is not
 ## supported; reaction SMARTS are read by `reactions.parseTransform`.
+##
+## Also not supported: `@?` and non-tetrahedral chirality. `/` `\` marks only
+## give cis/trans to plain `=` query bonds, and `@`/`@@` is checked wherever
+## it appears in an atom expression. `R` and `r` use `symmetrizedSssr`, which
+## agrees with RDKit's ring counts on the NCI set; in a few cages RDKit's
+## ring set is smaller (pentaprismane: RDKit finds only the 4-rings). Inside
+## recursive SMARTS, a written H on the first atom (`[$([C@H](C)F)]`) is read
+## first in the neighbour order, as elsewhere; RDKit reads it second there,
+## so such patterns give the opposite stereo match to RDKit's.
 
 import std/[strutils, tables, sequtils, algorithm]
 import ./[mol, elements, query]

@@ -11,6 +11,12 @@
 ##
 ## RDKit's layered fingerprint (`Chem.LayeredFingerprint`) is built on the
 ## same subgraphs, hashed in up to six layers of increasing detail.
+##
+## As in RDKit, with `fromAtoms` a subgraph is found from each of them, so
+## one containing two of them counts twice. The layered fingerprint is for
+## molecules, not SMARTS queries (RDKit leaves out the bits of query atoms
+## and bonds), and has no `branchedPaths = false`, where RDKit hashes atom
+## paths as bond paths.
 
 import std/[tables, sets, algorithm]
 import ./[mol, bitvect, fphash, rings]

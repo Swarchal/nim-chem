@@ -34,6 +34,13 @@ chlorine atoms.
 RDKit's results are cached (see tools/checklib.py); its timings are those
 of the run that filled the cache, summed over processes (use --jobs 1
 --no-cache to compare speeds).
+
+Results (73,840 inputs): exactly RDKit's apart from the 12 cage aminals
+and the generic scaffolds of 24 inputs with a two-coordinate [I] (we have
+no radicals). That needs RDKit's bond order when reading SMILES and SMARTS
+(ring-closure bonds last) and RDKit's VF2 match order: the first match is
+RDKit's on 169,694 (molecule, pattern) pairs. For the NCI set, cleanup
+takes 1.9 s and chargeParent 4.7 s (RDKit about 5.3 s and 10 s).
 """
 
 import random

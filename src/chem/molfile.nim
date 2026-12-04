@@ -8,6 +8,16 @@
 ## Without coordinates, double-bond cis/trans can't be written, and
 ## tetrahedral stereo is only in the parities, which RDKit ignores.
 ## Query features (atom lists, query bond types, S-groups) are not read.
+##
+## A molecule without coordinates is laid out before writing. With `layout =
+## false`, or if the layout leaves no single bond to wedge for some chiral
+## atom, it is written with zero coordinates: tetrahedral stereo goes only
+## into the atom parities (which RDKit ignores) and double-bond E/Z is lost.
+## A molecule's own 2D coordinates are written as they are; if they leave no
+## single bond free to wedge for some chiral atom, writing raises
+## `ChemError`. Query atoms (`A`/`Q`/`L`, atom lists) and query bond types
+## raise `MolfileError`; dative bonds (type 9), S-groups and other V3000
+## collections are not read.
 
 import std/[strutils, sequtils, tables, math, parseutils]
 import

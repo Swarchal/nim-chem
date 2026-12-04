@@ -1,6 +1,9 @@
 ## Bemis-Murcko scaffolds: a molecule's rings and the chains linking them,
 ## as RDKit's `MurckoScaffold.GetScaffoldForMol` (`MurckoDecompose`) and
 ## `MakeScaffoldGeneric` give them.
+##
+## There are no radicals, so where RDKit's generic scaffold keeps a radical
+## from a bracket atom such as `[I]` (`[CH]`), ours has the full H count.
 
 import std/sequtils
 import ./[mol, rings, hydrogens]

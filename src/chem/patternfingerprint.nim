@@ -7,6 +7,9 @@
 ## counted (not uniquified). Each embedding sets one bit from the pattern
 ## and the elements and bond types it covers, and one bit counting how many
 ## embeddings the pattern has so far.
+##
+## Only for molecules, not SMARTS queries (RDKit leaves out the bits of query
+## atoms and bonds).
 
 import ./[mol, bitvect, fphash, query, smarts, substruct]
 

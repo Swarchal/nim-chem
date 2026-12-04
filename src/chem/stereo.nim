@@ -10,6 +10,11 @@
 ## recomputed after every removal, since dropping one element can make
 ## another non-stereogenic (or, through stereo labels, pseudoasymmetric
 ## centres distinguishable).
+##
+## Only tetrahedral centres and double-bond cis/trans: no allenes,
+## atropisomers or `@SP`/`@TB`/`@OH`/`@AL`. Unlike RDKit, cage aminals
+## (hexamethylenetetramine-type) lose their N tags, since the cage fixes
+## every N.
 
 import std/[sets, sequtils]
 import ./[mol, valence, rings, canon]

@@ -22,6 +22,13 @@ and read as the same molecule as RDKit reads: from the robust alphabet
 isotope, bracket and special symbols added, under each preset of semantic
 constraints (where our SMILES reader and RDKit's can disagree on unusual
 valences).
+
+Results (selfies 2.2): all exact apart from the 12 cage aminals, including
+40,000 random strings under all three presets. Read as molecules, robust
+alphabet strings agree with RDKit on all but 4 of 10,000 (charged
+four-membered rings such as [O-]P1[C+]=[P-][N-]1, aromatic for us and not
+RDKit); with other symbols the valence models disagree on some (RDKit
+accepts Na with several bonds; we accept five-bonded N).
 """
 
 import random

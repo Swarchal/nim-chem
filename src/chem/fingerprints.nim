@@ -15,6 +15,20 @@
 ## its R/S label, and a stereo double bond's E/Z label changes its bond
 ## invariant. The labels are RDKit's legacy ones (`legacyCipLabels`), which
 ## its fingerprints use under its default (legacy) stereo perception.
+##
+## Quirks of RDKit's generators that are followed here: Morgan has no
+## `ignoreAtoms` (RDKit's generator ignores it) and no
+## `includeRingMembership` (RDKit's Python `GetMorganGenerator` accepts and
+## ignores it; pass `connectivityInvariants(m, includeRingMembership =
+## false)` as `atomInvariants` for `GetMorganAtomInvGen(False)`). Feature
+## invariants from your own patterns follow RDKit's C++ code, a bit on every
+## atom of each match; its Python `GetMorganFeatureAtomInvGen(patterns)`
+## ignores the patterns. Chiral fingerprints match RDKit under its default
+## (legacy) stereo perception, not `SetUseLegacyStereoPerception(False)`.
+##
+## Not implemented: Avalon fingerprints (RDKit's come from the separate
+## AvalonTools C library) and MHFP (its shingles are RDKit's own canonical
+## SMILES strings, which ours are not).
 
 import std/[tables, sets, algorithm, bitops]
 import

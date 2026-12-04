@@ -21,6 +21,15 @@ molecules) and Canonicalize, and with TautomerParent and SuperParent.
 RDKit breaks score ties by its own canonical SMILES, and we by ours, so a
 different canonical tautomer that is one of RDKit's tautomers with the same
 score as RDKit's choice is counted separately as a tie-break difference.
+
+Results (12,814 inputs; 4 unreadable: two ferrocenes with dative bonds and
+the Mg chelate): the canonical tautomer is RDKit's for 12,759, a
+same-score tie for 24 more, and differs for 27. The tautomer sets are the
+same for 12,660; for 64 RDKit stops at its 1,000 rule applications (e.g.
+folates) with a different partial set, and 86 differ through the Kekulé
+structure the rules match. Tautomer parent agrees for 12,759, super parent
+for 12,784. For the NCI set enumeration takes 33 s (RDKit 31 s) and
+canonicalisation 31 s (31 s); a cached re-run about 2 minutes.
 """
 
 import argparse

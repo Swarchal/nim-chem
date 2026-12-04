@@ -9,6 +9,18 @@
 ## tautomer change (an L-amino acid loses its centre, since the C-H can
 ## move to the carbonyl), and the canonical tautomer is not necessarily
 ## the most stable one, only the same for every tautomer of a molecule.
+##
+## Differences from RDKit: it breaks ties between equally scored tautomers by
+## its own canonical SMILES, which we can't reproduce, so we use ours (for an
+## unsymmetrical benzimidazole the two N-H forms score the same, and the
+## canonical tautomer can be the other one). The rules are matched against a
+## Kekulé structure, which RDKit chooses by its canonical ranks; we port its
+## kekulization but use our ranks, so in a few fused or macrocyclic systems
+## the double bonds, and so the tautomers reached, differ. When RDKit stops
+## at its limits (1,000 tautomers or rule applications, e.g. porphyrins) its
+## result depends on the order it visits tautomers (by its SMILES); ours
+## visits them in the order found. Custom scoring functions and RDKit's
+## callbacks aren't supported.
 
 import std/[algorithm, sequtils, tables]
 import ./[mol, valence, rings, aromaticity, canon, stereo, query, smarts, substruct]

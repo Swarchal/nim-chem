@@ -9,6 +9,9 @@
 ## RDKit's, rotatable bonds, `numHAcceptors` and Labute ASA change when
 ## hydrogens are atoms (an O-H is then no longer terminal, and Labute's
 ## hydrogen term counts H atoms as atoms).
+##
+## Exact mass is not corrected for electron mass on charged species (RDKit's
+## is).
 
 import std/[algorithm, sequtils, tables, math]
 import ./[mol, elements, valence, rings, query, smarts, substruct, hydrogens, rdkitdata]

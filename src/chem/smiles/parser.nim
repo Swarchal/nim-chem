@@ -3,6 +3,12 @@
 ## Supported: organic subset and bracket atoms (isotope, chirality `@`/`@@`
 ## and `@TH1`/`@TH2`, H count, charge, atom map), bonds `- = # $ : / \`,
 ## branches, ring closures (`0-9`, `%nn`) and `.` disconnections.
+##
+## `@SP`/`@TB`/`@OH`/`@AL` raise `SmilesError`, as do contradictory `/` `\`
+## marks on one double bond (RDKit warns and drops the stereo). For
+## three-coordinate centres with a lone pair, `@`/`@@` are read as RDKit
+## reads them (see `chirality`), which other toolkits following OpenSMILES
+## literally may read differently.
 
 import std/[strutils, tables, sequtils, algorithm]
 import ../[mol, elements, valence, rings, sanitization, hydrogens]

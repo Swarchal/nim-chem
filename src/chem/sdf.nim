@@ -1,4 +1,7 @@
 ## SD files: molfiles with named data items, separated by `$$$$`.
+##
+## `toSdf` raises `ValueError` for data items SD files can't hold (a blank or
+## `$$$$` line in a value, `<` or `>` in a name).
 
 import std/[streams, strutils, tables, sequtils]
 import ./[mol, molfile]

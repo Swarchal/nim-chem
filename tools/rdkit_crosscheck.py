@@ -19,6 +19,14 @@ molecules with potential stereo), plus: kept tetrahedral centres and stereo
 double bonds match RDKit's, and stereo survives the round trip.
 Average-MW differences are only reported: RDKit uses some older standard
 atomic weights (e.g. S 32.067 vs IUPAC 32.06).
+
+Results on the NCI set (4,991 molecules RDKit can read, written in Kekulé
+form): all formulas, exact masses and aromatic atom and bond counts agree,
+every canonical SMILES round-trips to the same structure in RDKit, and
+canonical output is the same for randomised aromatic and Kekulé input. One
+molecule (a Mg chelate) is rejected by our valence check. On ~4,500
+stereoisomers, canonical output is the same for every randomised input, and
+stereo counts and round trips match RDKit apart from 12 cage aminals.
 """
 
 import re

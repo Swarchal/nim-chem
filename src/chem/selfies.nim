@@ -16,6 +16,17 @@
 ## Decoding tracks each atom's remaining bonding capacity (the semantic
 ## constraints, `bondingCapacity`) and lowers bond orders that don't fit,
 ## which is what makes every string valid.
+##
+## Not supported: the reference package's attribution maps and custom
+## constraint dictionaries (its three presets are). `smilesToSelfies` matches
+## the reference exactly for Kekulé SMILES; an aromatic SMILES is kekulized
+## by our writer first, keeping the atom order but not bracket spellings it
+## doesn't need (`[nH]` in a ring becomes `[N]` where the reference writes
+## `[NH1]`: the same molecule). Molecules SELFIES can't represent raise
+## `SelfiesError` when encoding: wildcard atoms, quadruple bonds, atoms with
+## more bonds than the constraints allow (e.g. hypervalent iodine under the
+## default ones; pass `strict = false` or another preset), and rings or
+## branches longer than 4,095 symbols.
 
 import std/[strutils, tables, sets, algorithm, sequtils]
 import ./[mol, elements]

@@ -2,6 +2,9 @@
 ##
 ## Average masses are IUPAC standard atomic weights (conventional values);
 ## monoisotopic masses are those of the most abundant isotope.
+##
+## RDKit uses some older atomic weights (e.g. S 32.067), so average MWs can
+## differ from RDKit's by ~0.01 per such atom.
 
 import std/tables
 import ./isotopes

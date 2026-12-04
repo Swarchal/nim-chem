@@ -11,6 +11,12 @@
 ##
 ## RDKit's normalisation, reionisation, metal disconnection, `Cleanup` and
 ## the parent functions that use it are in `molstandardize`.
+##
+## As in RDKit, `uncharge` neutralises cations in atom order, so the result
+## can depend on atom order; it chooses which anions to protonate by our
+## canonical ranks where RDKit uses its own (no difference turned up in the
+## checks). The largest-fragment tie-break compares our canonical SMILES, not
+## RDKit's.
 
 import std/[algorithm, sequtils]
 import ./[mol, valence, rings, canon, query, smarts, substruct]

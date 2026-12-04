@@ -8,6 +8,10 @@
 ## H that is the only substituent defining a double bond's cis/trans
 ## (`[H]/N=C/C`) or that sits on a three-coordinate stereocentre whose lone
 ## pair holds the fourth position (`C[S@]([H])=O`).
+##
+## Unlike RDKit, a mapped H is kept (RDKit drops the map), and so is an H on
+## a three-coordinate stereocentre (RDKit drops the stereo). `addHs`
+## positions are not optimised and can clash with nearby atoms.
 
 import std/sequtils
 import ./[mol, valence, geometry]

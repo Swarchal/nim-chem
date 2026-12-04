@@ -10,6 +10,10 @@
 ## families (in alphabetical order), then by its binned distances (a
 ## "scaffold"; for three points only the scaffolds whose bins can satisfy
 ## the triangle inequality).
+##
+## Features are given as (family, SMARTS) pairs, not RDKit feature definition
+## (`.fdef`) files, and distances are always shortest-path topological ones
+## (RDKit's defaults). No 3D pharmacophores.
 
 import std/[tables, sets, algorithm, deques]
 import ./[mol, bitvect, query, smarts, substruct]

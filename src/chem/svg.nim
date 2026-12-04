@@ -4,6 +4,9 @@
 ## hydrogens, charges, isotopes), element colours, highlighting, optional
 ## CIP labels ((R), (S), (E), ...), and grids of molecules with legends. Molecules without 2D coordinates are laid out
 ## first (see `depict`); 3D coordinates are laid out afresh too.
+##
+## Label widths are estimated (no font metrics), and labels go only left or
+## right of their atom.
 
 import std/[math, strutils, sequtils, unicode, algorithm]
 import

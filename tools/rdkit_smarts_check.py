@@ -19,6 +19,14 @@ isomer against every isomer of the same molecule as a whole-molecule query,
 and against fragment queries made of each stereocentre with all, or all but
 one, of its neighbours. Both toolkits number atoms in SMILES input
 order, so the lists are compared directly.
+
+Results: all 1,103 patterns parse, and of the 5.5 million (molecule,
+pattern) pairs 4 give different matches, all from the molecule: RDKit
+charge-separates perchloric acid when reading it, and treats ferrocene's
+bonds to Fe differently. Matching with useChirality agrees on 160,808
+(stereoisomer, query) pairs apart from the 12 cage aminals. The run takes
+about as long as RDKit's (roughly 4 s per 1,000 molecules for all
+patterns).
 """
 
 import csv

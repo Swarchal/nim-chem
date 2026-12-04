@@ -30,6 +30,10 @@
 ## Only tetrahedral centres and double bonds are labelled (`Mol` has no
 ## atropisomers, allenes or other stereo). A digraph that grows beyond
 ## 100,000 nodes is abandoned, leaving its element unlabelled.
+##
+## Lone pairs on three-coordinate centres are read as RDKit reads them (after
+## the neighbours). The labels are checked against RDKit's labeller, not the
+## CIP validation suite itself.
 
 import std/algorithm
 import ./[mol, valence, rings, aromaticity, isotopes, rdkitdata, canon, ciplabels]

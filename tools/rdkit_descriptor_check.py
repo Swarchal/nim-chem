@@ -14,6 +14,13 @@ donors and acceptors (RDKit's and Lipinski's), heteroatoms, rotatable
 bonds (strict and not), the ring counts, fraction Csp3 and QED with its
 properties. Then again with hydrogens as atoms (--addhs / Chem.AddHs).
 Reports, per descriptor, how many molecules differ, with examples.
+
+Results: all agree (to 1e-6) on every NCI molecule, with and without H
+atoms, apart from perchloric acid (RDKit charge-separates it) and the
+ferrocene (different ring set). Ours follow RDKit's C++ descriptors, which
+differ from some of its Python versions (Crippen H types, the acceptor
+pattern, Labute's H term). NCI timings: Crippen logP 0.5 s (RDKit 1.4 s),
+TPSA 6 ms (63 ms), QED 3.9 s (6.4 s).
 """
 
 from collections import Counter

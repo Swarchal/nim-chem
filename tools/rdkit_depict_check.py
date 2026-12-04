@@ -19,6 +19,14 @@ For the NCI molecules and the stereoisomers RDKit enumerates from them:
     (summed over processes: use --jobs 1 to compare speeds).
 With --sheet, also writes an HTML page with our drawing beside RDKit's for
 100 random molecules, to look over.
+
+Results: every NCI molecule reads back as the same structure, and all but
+20 of the 3,302 stereoisomers with the same stereo (12 cage aminals; 4
+bicyclo[2.2.2]octane bridgeheads RDKit reads differently; 4 ring double
+bonds in bridged systems). Against RDKit's layouts: bond length spread
+0.08% vs 0.34%, molecules with clashing atoms 2 vs 40 of 4,989, with
+crossing bonds 72 vs 78 (stereoisomers 189 vs 136). Layout of the NCI set
+takes 0.8 s (RDKit 0.7 s), SVG drawing 0.4 s (RDKit 3.2 s).
 """
 
 import random

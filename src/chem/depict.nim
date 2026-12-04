@@ -10,6 +10,12 @@
 ## spiro rings point away from the system). The ring systems and the
 ## acyclic atoms joining them form a tree, which is laid out outwards from
 ## the largest ring system.
+##
+## Limitations: cages and other bridged systems are drawn as projections and
+## can have crossing bonds. A stereo double bond in a ring of 8 or more atoms
+## is drawn right when that ring is a ring system of its own (macrocycles),
+## but not always when it is fused or bridged with others. Fragments of over
+## 250 atoms skip the overlap clean-up.
 
 import std/[algorithm, math, sequtils]
 import ./[mol, rings, canon]

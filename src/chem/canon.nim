@@ -8,6 +8,14 @@
 ## otherwise-equivalent atoms. This runs after every refinement and every
 ## tie-break, so e.g. the two centres of a meso compound are ordered by
 ## their (opposite) labels instead of by input order.
+##
+## Ties under stereo are resolved by choosing, at each tie-break, the option
+## with the smallest stereo labels; when several tie, each is completed and
+## the smallest full encoding wins. That search is capped at 5,000 trials per
+## molecule, after which the first option is taken, so a pathologically
+## symmetric molecule with many unresolved stereocentres could still depend
+## on atom order. Refinement is roughly quadratic on long chains (about 3 s
+## for a 4,000-atom chain).
 
 import std/[algorithm, sequtils]
 import ./[mol, valence, rings]

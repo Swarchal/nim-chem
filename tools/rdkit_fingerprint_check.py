@@ -35,6 +35,17 @@ dummy atoms, molecules with over 1,000 atoms matching a feature pattern),
 plus similarities between random pairs (Tanimoto, Dice, cosine, Tversky),
 computed by RDKit from its fingerprints and by our similarity functions
 from ours.
+
+Results: everything is identical to RDKit, on the NCI molecules, 3,302
+stereoisomers and 4,382 edge cases (pharmacophores not on edge cases), and
+for 20,000 random similarity pairs. 3D atom pairs agree for 597 of 598
+embedded molecules; for the other, a five-coordinate phosphorus, RDKit
+keeps an H atom for its trigonal-bipyramidal stereo, which we don't read.
+Timings for the NCI set (ours vs RDKit): ECFP4 58 vs 116 ms, FCFP4 390 vs
+763 ms, atom pairs 87 vs 252 ms, torsions 45 vs 326 ms, RDKit paths 2.9 vs
+3.6 s, layered 3.7 vs 3.8 s, pattern 0.6 vs 0.8 s, MACCS 1.8 vs 3.1 s;
+Tanimoto on all 25 million pairs 2.3 vs 3.4 s, or 1.0 s built with
+--passC:-mpopcnt (or -march=native).
 """
 
 import functools

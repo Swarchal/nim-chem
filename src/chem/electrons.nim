@@ -9,6 +9,10 @@
 ## rules: four electron domains (bonds, hydrogens and lone pairs), which
 ## e.g. makes the sulfur of a sulfone or sulfoxide, or the phosphorus of a
 ## phosphate, sp3, so its S=O and P=O bonds don't count.
+##
+## `numPiElectrons` assumes, without checking, that the bonds of an atom
+## RDKit would call conjugation-capable with four electron domains are
+## conjugated (none such turned up in the RDKit checks).
 
 import ./[mol, valence, rdkitdata]
 

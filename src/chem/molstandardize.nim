@@ -10,6 +10,15 @@
 ## which match to change (RDKit's first substructure match), so the
 ## results are RDKit's. Tautomers, with `TautomerParent` and
 ## `SuperParent`, are in `tautomers`.
+##
+## `normalize` follows RDKit's `normalizeInPlace` (what `Cleanup` uses), not
+## the Python `Normalizer().normalize`, which applies each rule to every
+## fragment and picks among products by RDKit's SMILES. As in RDKit, the
+## normalization rules and the reionizer change the first match, so where
+## they could act on inequivalent places the result can depend on atom order
+## (it is RDKit's for the same atom order). There are no radicals, so
+## `disconnectMetals` doesn't do RDKit's radical bookkeeping (e.g. for
+## ferrocene drawn with radical `[C]` atoms).
 
 import std/[algorithm, sequtils, tables]
 import

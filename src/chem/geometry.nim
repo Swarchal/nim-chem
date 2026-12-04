@@ -7,6 +7,12 @@
 ## others run anticlockwise (`ctCCW`, SMILES `@`) or clockwise. An implicit
 ## H comes first; a lone pair (three-coordinate S, P, N) is not listed, and
 ## counts as last (see `stereoSlots`), as RDKit places it.
+##
+## Wedges are read as 3D geometry; RDKit reads them by the order of the
+## bonds around the centre. The two differ only for bridged cages drawn with
+## overlapping bonds, where the plain bonds at a wedged centre lie on one
+## side of it (4 of 3,302 RDKit-drawn stereoisomers). When writing, wedges
+## both readings agree on are preferred.
 
 import std/[algorithm, math, sequtils]
 import ./[mol, valence, rings]

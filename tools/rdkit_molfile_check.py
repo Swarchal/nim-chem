@@ -22,6 +22,15 @@ SD files we write from SMILES (laid out in 2D) must read back as the same
 structure, stereo included, in RDKit and in our reader (see
 tools/rdkit_depict_check.py for the layouts themselves), and our SMILES
 with hydrogens added must read back in RDKit as the input.
+
+Results: our reading agrees with RDKit's on every molecule except the two
+whose bonds we don't support (a ferrocene with dative bonds, the Mg
+chelate), the 12 cage aminals, 4 skewed cage drawings and one
+pseudoasymmetric phosphorus in 3D (563 embedded stereoisomers); names and
+data items all survive; every rewritten file reads back in RDKit as the
+same structure, with or without hydrogens. SD files written from SMILES
+read back in RDKit with the same constitution, and in our reader with the
+same stereo apart from double-bond E/Z.
 """
 
 import io

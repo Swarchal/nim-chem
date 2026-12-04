@@ -10,6 +10,14 @@
 ## Hydrogen counts of atoms that are (or become) aromatic are frozen into
 ## `explicitH` (with `noImplicit = true`), so they no longer depend on the
 ## bond pattern; this is what keeps e.g. pyrrole's N-H when its bonds change.
+##
+## This follows RDKit's default model on everything tested, but is an
+## independent implementation. Fused ring combinations are considered up to
+## 6 rings at a time, and neutral boron is never aromatic (as in RDKit). As
+## in RDKit, a ring carbon with an exocyclic double bond to carbon gives the
+## ring one electron, so p-quinodimethane (`C=c1ccc(=C)cc1`) is aromatic.
+## With `sanitize = false` nothing is kekulized or perceived, and aromatic
+## flags stay as written.
 
 import std/[sequtils, sets, algorithm, tables]
 import ./[mol, valence, rings]

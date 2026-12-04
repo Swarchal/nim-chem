@@ -15,6 +15,12 @@ randomised SMILES, compares:
   * cipLabels with RDKit's exact labeller, rdCIPLabeler.AssignCIPLabels
     (atom and bond `_CIPCode`).
 Times are summed over processes: use --jobs 1 to compare speeds.
+
+Results (13,488 inputs): legacyCipLabels gives exactly RDKit's default
+labels on every one (33,432 labels), and cipLabels exactly rdCIPLabeler's
+(33,912, including r/s and seqtrans) apart from the 12 cage aminals, which
+have no N stereo here. Labelling the 4,496 stereoisomers takes 0.58 s
+(rdCIPLabeler 0.71 s), or 0.15 s for the legacy labels.
 """
 
 import time
