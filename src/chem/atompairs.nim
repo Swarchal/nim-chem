@@ -86,10 +86,16 @@ func bondDistances(m: Mol, start: int): seq[int] =
         queue.addLast neighbour
 
 proc atomPairIds(
-    m: Mol, minDistance, maxDistance: int, includeChirality: bool, foldTo: int
+    m: Mol,
+    minDistance, maxDistance: int,
+    includeChirality: bool,
+    foldTo: int,
+    fromAtoms, ignoreAtoms: openArray[int],
 ): seq[uint32] =
   ## One ID per atom pair: RDKit's unhashed code if `foldTo` is 0, else the
-  ## pair's hash modulo `foldTo`.
+  ## pair's hash modulo `foldTo`. Pairs with an atom in `ignoreAtoms` are
+  ## left out and, unless `fromAtoms` is empty, so are pairs with neither
+  ## atom in it.
   if minDistance < 1 or maxDistance < minDistance:
     raise newException(ValueError, "need 1 <= minDistance <= maxDistance")
   if foldTo == 0 and maxDistance > maxDistanceUnhashed:
@@ -97,12 +103,18 @@ proc atomPairIds(
       ValueError,
       "unhashed atom pairs hold distances up to " & $maxDistanceUnhashed & "; give nBits",
     )
+  let fromAtom = atomMask(m, fromAtoms, "fromAtoms")
+  let ignored = atomMask(m, ignoreAtoms, "ignoreAtoms")
   let codes = atomCodes(m, includeChirality)
   let chiralBits = if includeChirality: numChiralBits else: 0
   let codeLimit = (1'u32 shl (codeSize + chiralBits)) - 1
   for i in 0 ..< m.numAtoms:
+    if ignored[i]:
+      continue
     let distances = bondDistances(m, i)
     for j in i + 1 ..< m.numAtoms:
+      if ignored[j] or (fromAtoms.len > 0 and not fromAtom[i] and not fromAtom[j]):
+        continue
       let distance = distances[j]
       if distance < minDistance or distance > maxDistance:
         continue
@@ -119,12 +131,22 @@ proc atomPairIds(
         result.add hash mod uint32(foldTo)
 
 proc atomPairCounts*(
-    m: Mol, minDistance = 1, maxDistance = 30, includeChirality = false, nBits = 0
+    m: Mol,
+    minDistance = 1,
+    maxDistance = 30,
+    includeChirality = false,
+    nBits = 0,
+    fromAtoms: openArray[int] = [],
+    ignoreAtoms: openArray[int] = [],
 ): CountTable[uint32] =
   ## How often each atom pair occurs, for pairs `minDistance` to
   ## `maxDistance` bonds apart: under RDKit's unhashed code (`nBits = 0`,
-  ## distances up to 30) or hashed and folded to `nBits`.
-  for id in atomPairIds(m, minDistance, maxDistance, includeChirality, nBits):
+  ## distances up to 30) or hashed and folded to `nBits`. As RDKit's
+  ## `fromAtoms` and `ignoreAtoms`: only pairs with an atom in `fromAtoms`
+  ## (unless empty), and none with an atom in `ignoreAtoms`.
+  for id in atomPairIds(
+    m, minDistance, maxDistance, includeChirality, nBits, fromAtoms, ignoreAtoms
+  ):
     result.inc id
 
 proc atomPairFingerprint*(
@@ -134,10 +156,12 @@ proc atomPairFingerprint*(
     maxDistance = 30,
     includeChirality = false,
     countSimulation = true,
+    fromAtoms: openArray[int] = [],
+    ignoreAtoms: openArray[int] = [],
 ): BitVect =
   ## The atom-pair fingerprint folded to `nBits` bits, as RDKit's
   ## `GetAtomPairGenerator(...).GetFingerprint` (with count simulation by
-  ## default).
+  ## default). `fromAtoms` and `ignoreAtoms` as for `atomPairCounts`.
   if nBits <= 0:
     raise newException(ValueError, "nBits must be positive")
   let slots =
@@ -146,7 +170,9 @@ proc atomPairFingerprint*(
     else:
       nBits
   var counts = initCountTable[uint32]()
-  for id in atomPairIds(m, minDistance, maxDistance, includeChirality, slots):
+  for id in atomPairIds(
+    m, minDistance, maxDistance, includeChirality, slots, fromAtoms, ignoreAtoms
+  ):
     counts.inc id
   if countSimulation:
     countSimulatedBits(counts, nBits)
@@ -219,19 +245,35 @@ func shouldReverse(codes: openArray[uint32]): bool =
   false
 
 proc torsionIds(
-    m: Mol, atomCount: int, includeChirality: bool, foldTo: int
+    m: Mol,
+    atomCount: int,
+    includeChirality: bool,
+    foldTo: int,
+    fromAtoms, ignoreAtoms: openArray[int],
 ): seq[uint64] =
   ## One ID per torsion: RDKit's unhashed code if `foldTo` is 0, else the
-  ## torsion's hash modulo `foldTo`.
+  ## torsion's hash modulo `foldTo`. Torsions through an atom in
+  ## `ignoreAtoms` are left out and, unless `fromAtoms` is empty, so are
+  ## torsions that don't end on one of its atoms.
   if atomCount < 1:
     raise newException(ValueError, "torsionAtomCount must be positive")
   let chiralBits = if includeChirality: numChiralBits else: 0
   if foldTo == 0 and atomCount * (codeSize + chiralBits) > 64:
     raise newException(ValueError, "torsion too long for an unhashed code; give nBits")
   # RDKit's torsion invariants: the atom code less 2, wrapping round
+  let fromAtom = atomMask(m, fromAtoms, "fromAtoms")
+  let ignored = atomMask(m, ignoreAtoms, "ignoreAtoms")
   let invariants = atomCodes(m, includeChirality)
   var codes: seq[uint32]
   for path in torsionPaths(m, atomCount):
+    if fromAtoms.len > 0 and not fromAtom[path[0]] and not fromAtom[path[^1]]:
+      continue
+    var throughIgnored = false
+    for atom in path:
+      if ignored[atom]:
+        throughIgnored = true
+    if throughIgnored:
+      continue
     codes.setLen 0
     for k, atom in path:
       var code = (invariants[atom] - 2) mod ((1'u32 shl codeSize) - 1) + 1
@@ -262,12 +304,21 @@ proc torsionIds(
       result.add uint64(hash mod uint32(foldTo))
 
 proc topologicalTorsionCounts*(
-    m: Mol, torsionAtomCount = 4, includeChirality = false, nBits = 0
+    m: Mol,
+    torsionAtomCount = 4,
+    includeChirality = false,
+    nBits = 0,
+    fromAtoms: openArray[int] = [],
+    ignoreAtoms: openArray[int] = [],
 ): CountTable[uint64] =
   ## How often each topological torsion (path of `torsionAtomCount` atoms)
   ## occurs: under RDKit's unhashed code (`nBits = 0`) or hashed and
-  ## folded to `nBits`.
-  for id in torsionIds(m, torsionAtomCount, includeChirality, nBits):
+  ## folded to `nBits`. As RDKit's `fromAtoms` and `ignoreAtoms`: only
+  ## torsions ending on an atom in `fromAtoms` (unless empty), and none
+  ## through an atom in `ignoreAtoms`.
+  for id in torsionIds(
+    m, torsionAtomCount, includeChirality, nBits, fromAtoms, ignoreAtoms
+  ):
     result.inc id
 
 proc topologicalTorsionFingerprint*(
@@ -276,10 +327,13 @@ proc topologicalTorsionFingerprint*(
     torsionAtomCount = 4,
     includeChirality = false,
     countSimulation = true,
+    fromAtoms: openArray[int] = [],
+    ignoreAtoms: openArray[int] = [],
 ): BitVect =
   ## The topological-torsion fingerprint folded to `nBits` bits, as
   ## RDKit's `GetTopologicalTorsionGenerator(...).GetFingerprint` (with
-  ## count simulation by default).
+  ## count simulation by default). `fromAtoms` and `ignoreAtoms` as for
+  ## `topologicalTorsionCounts`.
   if nBits <= 0:
     raise newException(ValueError, "nBits must be positive")
   let slots =
@@ -288,7 +342,9 @@ proc topologicalTorsionFingerprint*(
     else:
       nBits
   var counts = initCountTable[uint64]()
-  for id in torsionIds(m, torsionAtomCount, includeChirality, slots):
+  for id in torsionIds(
+    m, torsionAtomCount, includeChirality, slots, fromAtoms, ignoreAtoms
+  ):
     counts.inc id
   if countSimulation:
     countSimulatedBits(counts, nBits)

@@ -92,3 +92,12 @@ func foldedBits*[K](counts: CountTable[K], nBits: int): BitVect =
   result = initBitVect(nBits)
   for id in counts.keys:
     result.incl int(id)
+
+func atomMask*(m: Mol, atoms: openArray[int], name: string): seq[bool] =
+  ## A flag per atom of `m`, set for `atoms` (`fromAtoms` or
+  ## `ignoreAtoms`; `name` is for the error).
+  result = newSeq[bool](m.numAtoms)
+  for atom in atoms:
+    if atom < 0 or atom >= m.numAtoms:
+      raise newException(ValueError, name & ": no atom " & $atom)
+    result[atom] = true

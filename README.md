@@ -171,7 +171,10 @@ echo parseSmiles("Oc1ccncc1").canonicalTautomer.toSmiles  # O=c1cc[nH]cc1
   (`numPiElectrons`, with RDKit's hybridization) and radical electrons
   (`numRadicalElectrons`). Similarity: Tanimoto, Dice, cosine and Tversky
   on bit vectors, Tanimoto and Dice on counts, and `bulkTanimoto`. With
-  `includeChirality`, R/S and E/Z are hashed in as RDKit does. `BitVect`
+  `includeChirality`, R/S and E/Z are hashed in as RDKit does. As in
+  RDKit, Morgan, atom-pair, torsion, path and layered fingerprints can be
+  limited to features from some atoms (`fromAtoms`), and all but Morgan
+  and layered can leave atoms out (`ignoreAtoms`). `BitVect`
   also converts to and from bit strings. Safe to call from threads
   (`gcsafe`).
 - **2D layout** (`compute2DCoords`, `with2DCoords`): regular rings
@@ -305,7 +308,9 @@ chirality); RDKit path fingerprints (counts and bits, by default and
 with shorter, linear, H-free and bond-order-free paths); layered
 fingerprints (all layers, the substructure layers, each ring and
 aromaticity layer alone, shorter paths); and pattern fingerprints (2048
-and 1024 bits, with and without tautomer bits): all are
+and 1024 bits, with and without tautomer bits); and Morgan, atom-pair,
+torsion, path and layered fingerprints with random `fromAtoms` and
+`ignoreAtoms` for each NCI molecule and stereoisomer: all are
 identical to RDKit's, as are Tanimoto, Dice, cosine and Tversky
 similarities of 20,000 random pairs.
 Fingerprints are faster than RDKit's (ECFP4 for the NCI set: 58 vs 116 ms;
@@ -432,8 +437,10 @@ drawing the laid-out molecules as SVG 0.4 s (RDKit 3.2 s).
   4,095 symbols.
 - **Fingerprints**: Morgan, atom-pair, topological-torsion, RDKit path,
   layered, pattern and MACCS only (no Avalon, pharmacophore, MHFP or 3D
-  fingerprints); no `fromAtoms`/`ignoreAtoms`, custom invariants or count
-  bounds. Pattern and layered fingerprints are for molecules, not SMARTS
+  fingerprints); no custom invariants or count bounds. `fromAtoms` and
+  `ignoreAtoms` follow RDKit's generators, quirks included: Morgan has no
+  `ignoreAtoms` (RDKit's generator ignores it), and a path-fingerprint
+  subgraph at two of the `fromAtoms` counts twice. Pattern and layered fingerprints are for molecules, not SMARTS
   queries (RDKit leaves out the bits of query atoms and bonds); the
   layered fingerprint has no `branchedPaths = False`, where RDKit hashes
   atom paths as bond paths. Chiral fingerprints use RDKit's legacy CIP labels, so they match

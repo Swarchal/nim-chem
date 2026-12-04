@@ -55,8 +55,17 @@ func extendSubgraph(
     )
     discard subgraph.pop()
 
-func branchedSubgraphs(m: Mol, minSize, maxSize: int, useHs: bool): seq[seq[int]] =
-  ## Every connected set of `minSize` to `maxSize` bonds, once.
+func branchedSubgraphs(
+    m: Mol,
+    minSize, maxSize: int,
+    useHs: bool,
+    fromAtoms: openArray[int] = [],
+    ignored: seq[bool] = @[],
+): seq[seq[int]] =
+  ## Every connected set of `minSize` to `maxSize` bonds, once, leaving out
+  ## bonds to `ignored` atoms. With `fromAtoms`, as RDKit: for each of them
+  ## in turn, every such set with a bond at that atom (so a set touching
+  ## several of them is listed once for each).
   var bondNeighbours = newSeq[seq[int]](m.numBonds)
   for atom in 0 ..< m.numAtoms:
     for (_, first) in m.adj[atom]:
@@ -65,25 +74,36 @@ func branchedSubgraphs(m: Mol, minSize, maxSize: int, useHs: bool): seq[seq[int]
       for (_, second) in m.adj[atom]:
         if second != first and usesBond(m, m.bonds[second], useHs):
           bondNeighbours[first].add second
-  var forbidden = newSeq[bool](m.numBonds)
-  for start in 0 ..< m.numBonds:
-    if not usesBond(m, m.bonds[start], useHs):
-      continue
-    forbidden[start] = true
-    var subgraph = @[start]
-    extendSubgraph(
-      bondNeighbours,
-      subgraph,
-      bondNeighbours[start],
-      forbidden,
-      minSize,
-      maxSize,
-      result,
-    )
+  var roots = @fromAtoms
+  if roots.len == 0:
+    roots = @[-1] # no root: every subgraph
+  for root in roots:
+    var forbidden = newSeq[bool](m.numBonds)
+    if ignored.len > 0:
+      for bondIndex, bond in m.bonds:
+        forbidden[bondIndex] = ignored[bond.a] or ignored[bond.b]
+    for start in 0 ..< m.numBonds:
+      let bond = m.bonds[start]
+      if not usesBond(m, bond, useHs) or forbidden[start]:
+        continue
+      if root >= 0 and bond.a != root and bond.b != root:
+        continue
+      forbidden[start] = true
+      var subgraph = @[start]
+      extendSubgraph(
+        bondNeighbours,
+        subgraph,
+        bondNeighbours[start],
+        forbidden,
+        minSize,
+        maxSize,
+        result,
+      )
 
 func extendLinearPath(
     m: Mol,
     useHs: bool,
+    ignored: seq[bool],
     atoms: var seq[int],
     bonds: var seq[int],
     minSize, maxSize: int,
@@ -103,24 +123,40 @@ func extendLinearPath(
     return
   let last = atoms[^1]
   for (next, bondIndex) in m.adj[last]:
-    if not usesBond(m, m.bonds[bondIndex], useHs):
+    if not usesBond(m, m.bonds[bondIndex], useHs) or (ignored.len > 0 and ignored[next]):
       continue
     let revisits = next in atoms
     if revisits and (bonds.len + 1 < maxSize or atoms.len < 2 or next == atoms[^2]):
       continue
     atoms.add next
     bonds.add bondIndex
-    extendLinearPath(m, useHs, atoms, bonds, minSize, maxSize, seen, paths)
+    extendLinearPath(m, useHs, ignored, atoms, bonds, minSize, maxSize, seen, paths)
     discard atoms.pop()
     discard bonds.pop()
 
-func linearPaths(m: Mol, minSize, maxSize: int, useHs: bool): seq[seq[int]] =
-  ## Every unbranched path of `minSize` to `maxSize` bonds, once.
+func linearPaths(
+    m: Mol,
+    minSize, maxSize: int,
+    useHs: bool,
+    fromAtoms: openArray[int] = [],
+    ignored: seq[bool] = @[],
+): seq[seq[int]] =
+  ## Every unbranched path of `minSize` to `maxSize` bonds, once, avoiding
+  ## `ignored` atoms. With `fromAtoms`, as RDKit: for each of them in turn,
+  ## every such path starting there.
   var seen = initHashSet[seq[int]]()
-  for start in 0 ..< m.numAtoms:
+  var starts = @fromAtoms
+  if starts.len == 0:
+    for atom in 0 ..< m.numAtoms:
+      starts.add atom
+  for start in starts:
+    if ignored.len > 0 and ignored[start]:
+      continue
+    if fromAtoms.len > 0:
+      seen.clear() # each start is a search of its own
     var atoms = @[start]
     var bonds: seq[int]
-    extendLinearPath(m, useHs, atoms, bonds, minSize, maxSize, seen, result)
+    extendLinearPath(m, useHs, ignored, atoms, bonds, minSize, maxSize, seen, result)
 
 func subgraphHash(
     m: Mol, subgraph: openArray[int], invariants: seq[uint32], useBondOrder: bool
@@ -173,6 +209,7 @@ func pathFeatureIds(
     minPath, maxPath, nBitsPerFeature: int,
     useHs, branchedPaths, useBondOrder: bool,
     foldTo: int,
+    fromAtoms, ignoreAtoms: openArray[int],
 ): seq[uint32] =
   ## The IDs every feature sets (`nBitsPerFeature` each), modulo `foldTo`
   ## unless it is 0.
@@ -180,12 +217,16 @@ func pathFeatureIds(
     raise newException(ValueError, "need 1 <= minPath <= maxPath")
   if nBitsPerFeature < 1:
     raise newException(ValueError, "nBitsPerFeature must be positive")
+  discard atomMask(m, fromAtoms, "fromAtoms") # (checks the indices)
+  var ignored: seq[bool]
+  if ignoreAtoms.len > 0:
+    ignored = atomMask(m, ignoreAtoms, "ignoreAtoms")
   let invariants = pathAtomInvariants(m)
   let subgraphs =
     if branchedPaths:
-      branchedSubgraphs(m, minPath, maxPath, useHs)
+      branchedSubgraphs(m, minPath, maxPath, useHs, fromAtoms, ignored)
     else:
-      linearPaths(m, minPath, maxPath, useHs)
+      linearPaths(m, minPath, maxPath, useHs, fromAtoms, ignored)
   for subgraph in subgraphs:
     let hash = subgraphHash(m, subgraph, invariants, useBondOrder)
     var ids = @[hash]
@@ -210,13 +251,19 @@ func rdkitCounts*(
     useHs = true,
     branchedPaths = true,
     useBondOrder = true,
+    fromAtoms: openArray[int] = [],
+    ignoreAtoms: openArray[int] = [],
 ): CountTable[uint32] =
   ## How often each ID of the RDKit path fingerprint is set, unfolded
   ## (`nBits = 0`, RDKit's `GetSparseCountFingerprint`) or folded to
   ## `nBits` (`GetCountFingerprint`). With the default 2 bits per feature,
-  ## each subgraph adds two IDs.
+  ## each subgraph adds two IDs. As RDKit's `fromAtoms`: only subgraphs
+  ## with a bond at one of those atoms (linear paths: starting at one),
+  ## found from each atom in turn, so a subgraph at two of them counts
+  ## twice. `ignoreAtoms`: no subgraphs through those atoms.
   for id in pathFeatureIds(
-    m, minPath, maxPath, nBitsPerFeature, useHs, branchedPaths, useBondOrder, nBits
+    m, minPath, maxPath, nBitsPerFeature, useHs, branchedPaths, useBondOrder, nBits,
+    fromAtoms, ignoreAtoms,
   ):
     result.inc id
 
@@ -229,17 +276,21 @@ func rdkitFingerprint*(
     useHs = true,
     branchedPaths = true,
     useBondOrder = true,
+    fromAtoms: openArray[int] = [],
+    ignoreAtoms: openArray[int] = [],
 ): BitVect =
   ## RDKit's path fingerprint folded to `nBits` bits (`GetRDKitFPGenerator`
   ## and `Chem.RDKFingerprint` with the same settings): subgraphs of
   ## `minPath` to `maxPath` bonds (`branchedPaths = false`: linear paths
   ## only), bonds to hydrogen atoms included unless `useHs = false`, bond
-  ## orders hashed in unless `useBondOrder = false`.
+  ## orders hashed in unless `useBondOrder = false`. `fromAtoms` and
+  ## `ignoreAtoms` as for `rdkitCounts`.
   if nBits <= 0:
     raise newException(ValueError, "nBits must be positive")
   result = initBitVect(nBits)
   for id in pathFeatureIds(
-    m, minPath, maxPath, nBitsPerFeature, useHs, branchedPaths, useBondOrder, nBits
+    m, minPath, maxPath, nBitsPerFeature, useHs, branchedPaths, useBondOrder, nBits,
+    fromAtoms, ignoreAtoms,
   ):
     result.incl int(id)
 
@@ -271,14 +322,20 @@ func orderedDegrees(first, second: int): (uint32, uint32) =
   (uint32(max(first, second)), uint32(min(first, second)))
 
 func layeredFingerprint*(
-    m: Mol, layers = allFingerprintLayers, minPath = 1, maxPath = 7, nBits = 2048
+    m: Mol,
+    layers = allFingerprintLayers,
+    minPath = 1,
+    maxPath = 7,
+    nBits = 2048,
+    fromAtoms: openArray[int] = [],
 ): BitVect =
   ## RDKit's layered fingerprint (`Chem.LayeredFingerprint` with the same
   ## settings; `layers` stands for `layerFlags`). Each subgraph of `minPath`
   ## to `maxPath` bonds, ignoring bonds to hydrogen atoms, sets one bit per
   ## layer, each layer describing its bonds in more detail. With
   ## `substructureLayers`, a substructure's bits are a subset of the
-  ## molecule's, as for `patternFingerprint`. RDKit's `branchedPaths =
+  ## molecule's, as for `patternFingerprint`. `fromAtoms` as for
+  ## `rdkitCounts`. RDKit's `branchedPaths =
   ## False` isn't offered: RDKit then hashes atom paths as if they were
   ## bonds.
   if minPath < 1 or maxPath < minPath:
@@ -286,10 +343,11 @@ func layeredFingerprint*(
   if nBits <= 0:
     raise newException(ValueError, "nBits must be positive")
   result = initBitVect(nBits)
+  discard atomMask(m, fromAtoms, "fromAtoms") # (checks the indices)
   let ringSizes = smallestBondRingSizes(m)
   var degrees = newSeq[int](m.numAtoms)
   var layerHashes: array[FingerprintLayer, seq[uint32]] # reused for each subgraph
-  for subgraph in branchedSubgraphs(m, minPath, maxPath, useHs = false):
+  for subgraph in branchedSubgraphs(m, minPath, maxPath, useHs = false, fromAtoms):
     var atomsInSubgraph = 0
     for bondIndex in subgraph:
       for atom in [m.bonds[bondIndex].a, m.bonds[bondIndex].b]:

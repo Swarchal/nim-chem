@@ -344,3 +344,47 @@ suite "layered fingerprint":
     expect ValueError:
       discard layeredFingerprint(parseSmiles("C"), minPath = 3, maxPath = 2)
     check layeredFingerprint(parseSmiles("C")).count == 0
+
+suite "fromAtoms and ignoreAtoms":
+  # from RDKit's generators with fromAtoms and ignoreAtoms
+  let phenetole = parseSmiles("CCOc1ccccc1")
+
+  test "Morgan environments centred on fromAtoms":
+    var morgan = toSeq(morganCounts(phenetole, fromAtoms = [0]).pairs)
+    morgan.sort()
+    check morgan == @[(2148162521'u32, 1), (2246728737'u32, 1), (3542456614'u32, 1)]
+    check morganCounts(phenetole, fromAtoms = []) == morganCounts(phenetole)
+
+  test "atom pairs and torsions":
+    var pairs =
+      toSeq(atomPairCounts(phenetole, fromAtoms = [0], ignoreAtoms = [5]).pairs)
+    pairs.sort()
+    check pairs ==
+      @[
+        (558113'u32, 1),
+        (689188'u32, 2),
+        (689189'u32, 1),
+        (689190'u32, 1),
+        (705571'u32, 1),
+        (1606690'u32, 1),
+      ]
+    check toSeq(topologicalTorsionCounts(phenetole, fromAtoms = [0]).pairs) ==
+      @[(5662326816'u64, 1)]
+
+  test "RDKit paths: a subgraph at two fromAtoms counts twice":
+    check rdkitCounts(phenetole, ignoreAtoms = [2]).len == 14
+    proc total(counts: CountTable[uint32]): int =
+      for count in counts.values:
+        result += count
+
+    check total(rdkitCounts(phenetole, fromAtoms = [0])) == 34
+    check total(rdkitCounts(phenetole, fromAtoms = [1])) == 78
+    check total(rdkitCounts(phenetole, fromAtoms = [0, 1])) == 112
+
+  test "bad atom indices":
+    expect ValueError:
+      discard morganCounts(phenetole, fromAtoms = [9])
+    expect ValueError:
+      discard atomPairCounts(phenetole, ignoreAtoms = [-1])
+    expect ValueError:
+      discard layeredFingerprint(phenetole, fromAtoms = [100])

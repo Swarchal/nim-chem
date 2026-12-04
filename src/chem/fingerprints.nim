@@ -127,14 +127,19 @@ func morganEnvironments*(
     radius = 2,
     useBondTypes = true,
     includeChirality = false,
+    fromAtoms: openArray[int] = [],
 ): seq[MorganEnv] =
   ## The environments of a Morgan fingerprint built from per-atom
   ## `invariants`: every atom at radius 0, then each round's new
   ## environments (the same set as RDKit's, though within a round RDKit
-  ## orders them differently).
+  ## orders them differently). With `fromAtoms`, only environments centred
+  ## on those atoms (empty: all atoms).
   let n = m.numAtoms
   if invariants.len != n:
     raise newException(ValueError, "need one invariant per atom")
+  var included = atomMask(m, fromAtoms, "fromAtoms")
+  if fromAtoms.len == 0:
+    included.fill(true)
   let labels =
     if includeChirality:
       legacyCipLabels(m)
@@ -146,7 +151,8 @@ func morganEnvironments*(
   let words = (m.numBonds + 63) div 64
   var current = @invariants
   for i in 0 ..< n:
-    result.add (current[i], i, 0)
+    if included[i]:
+      result.add (current[i], i, 0)
   var hood, nextHood = newSeq[uint64](n * words)
   var seen = initHashSet[seq[uint64]]()
   var key = newSeq[uint64](words)
@@ -195,14 +201,16 @@ func morganEnvironments*(
       round.add (h, i)
     # an environment covering the same bonds as an earlier one adds nothing
     # (of equal ones this round, the smallest hash is kept), and its atom
-    # takes no further part
+    # takes no further part; as in RDKit, only environments of `fromAtoms`
+    # count as seen
     round.sort()
     for (h, i) in round:
       for k in 0 ..< words:
         key[k] = nextHood[i * words + k]
-      if seen.containsOrIncl(key):
+      if key in seen:
         dead[i] = true
-      else:
+      elif included[i]:
+        seen.incl key
         result.add (h, i, layer + 1)
     swap(current, next)
     swap(hood, nextHood)
@@ -221,11 +229,18 @@ proc morganCounts*(
     useFeatures = false,
     useBondTypes = true,
     includeChirality = false,
+    fromAtoms: openArray[int] = [],
 ): CountTable[uint32] =
   ## The unfolded Morgan fingerprint: how often each environment hash
-  ## occurs (RDKit's `GetSparseCountFingerprint`).
+  ## occurs (RDKit's `GetSparseCountFingerprint`). With `fromAtoms`, only
+  ## environments centred on those atoms (RDKit's `fromAtoms`).
   for e in morganEnvironments(
-    m, morganInvariants(m, useFeatures), radius, useBondTypes, includeChirality
+    m,
+    morganInvariants(m, useFeatures),
+    radius,
+    useBondTypes,
+    includeChirality,
+    fromAtoms,
   ):
     result.inc e.id
 
@@ -236,13 +251,20 @@ proc morganFingerprint*(
     useFeatures = false,
     useBondTypes = true,
     includeChirality = false,
+    fromAtoms: openArray[int] = [],
 ): BitVect =
   ## The Morgan fingerprint folded to `nBits` bits (RDKit's
   ## `GetFingerprint`; radius 2 is ECFP4, or FCFP4 with `useFeatures`).
+  ## With `fromAtoms`, only environments centred on those atoms.
   if nBits <= 0:
     raise newException(ValueError, "nBits must be positive")
   result = initBitVect(nBits)
   for e in morganEnvironments(
-    m, morganInvariants(m, useFeatures), radius, useBondTypes, includeChirality
+    m,
+    morganInvariants(m, useFeatures),
+    radius,
+    useBondTypes,
+    includeChirality,
+    fromAtoms,
   ):
     result.incl int(e.id mod nBits.uint32)

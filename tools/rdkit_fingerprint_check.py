@@ -24,6 +24,8 @@ compares, molecule by molecule:
   * pattern fingerprints (2048 and 1024 bits, plain and tautomeric),
   * layered fingerprints (all layers, the substructure layers, each
     ring and aromaticity layer alone, shorter paths),
+  * Morgan, atom-pair, torsion, RDKit path and layered fingerprints with
+    random fromAtoms and ignoreAtoms for each molecule,
 and on edge cases (all isotopes RDKit knows and some it doesn't, labelled
 dummy atoms, molecules with over 1,000 atoms matching a feature pattern),
 plus similarities between random pairs (Tanimoto, Dice, cosine, Tversky),
@@ -216,8 +218,16 @@ def parse_counts(line: str) -> dict[int, int]:
     return {int(k): int(v) for k, v in (x.split(":") for x in line.split())}
 
 
-def rdkit_result(kind: str, options: dict, molecule):
-    """RDKit's answer for one comparison, in the form our example prints."""
+def rdkit_result(
+    kind: str,
+    options: dict,
+    molecule,
+    from_atoms: list[int] | None = None,
+    ignore_atoms: list[int] | None = None,
+):
+    """RDKit's answer for one comparison, in the form our example prints,
+    optionally with fromAtoms and ignoreAtoms (empty lists: all atoms)."""
+    atoms = {"fromAtoms": from_atoms or [], "ignoreAtoms": ignore_atoms or []}
     if kind == "invariants":
         if options["features"]:
             return list(D.GetFeatureInvariants(molecule))
@@ -226,10 +236,11 @@ def rdkit_result(kind: str, options: dict, molecule):
         generator = morgan_generator(
             options["radius"], 0, options["features"], options["chiral"]
         )
-        return generator.GetSparseCountFingerprint(molecule).GetNonzeroElements()
+        fingerprint = generator.GetSparseCountFingerprint(molecule, **atoms)
+        return fingerprint.GetNonzeroElements()
     if kind == "morgan bits":
         generator = morgan_generator(2, options["bits"], False, options["chiral"])
-        return list(generator.GetFingerprint(molecule).GetOnBits())
+        return list(generator.GetFingerprint(molecule, **atoms).GetOnBits())
     if kind == "pi":
         return [Chem.GetNumPiElectrons(atom) for atom in molecule.GetAtoms()]
     if kind == "maccs":
@@ -240,6 +251,7 @@ def rdkit_result(kind: str, options: dict, molecule):
             layerFlags=options["flags"],
             maxPath=options["maxPath"],
             fpSize=options["bits"],
+            fromAtoms=atoms["fromAtoms"],
         )
         return list(fingerprint.GetOnBits())
     if kind == "pattern":
@@ -249,10 +261,10 @@ def rdkit_result(kind: str, options: dict, molecule):
         return list(fingerprint.GetOnBits())
     generator = other_generator(kind, tuple(sorted(options.items())))
     if kind.endswith("bits"):
-        return list(generator.GetFingerprint(molecule).GetOnBits())
+        return list(generator.GetFingerprint(molecule, **atoms).GetOnBits())
     if options["bits"]:
-        return generator.GetCountFingerprint(molecule).GetNonzeroElements()
-    return generator.GetSparseCountFingerprint(molecule).GetNonzeroElements()
+        return generator.GetCountFingerprint(molecule, **atoms).GetNonzeroElements()
+    return generator.GetSparseCountFingerprint(molecule, **atoms).GetNonzeroElements()
 
 
 def compare(job: tuple[str, list[str]]) -> list[tuple[str, tuple] | None]:
@@ -273,6 +285,150 @@ def compare(job: tuple[str, list[str]]) -> list[tuple[str, tuple] | None]:
         theirs = rdkit_result(kind, options, molecule)
         outcomes.append(None if ours == theirs else (name, (smiles, ours, theirs)))
     return outcomes
+
+
+# The comparisons made with fromAtoms and ignoreAtoms: (name, our example's
+# arguments, kind, options), as in MODES
+ATOM_MODES = [
+    (
+        "Morgan counts r2",
+        ["counts", "2", "--atoms"],
+        "morgan counts",
+        {"radius": 2, "features": False, "chiral": False},
+    ),
+    (
+        "feature Morgan counts r3",
+        ["counts", "3", "--features", "--atoms"],
+        "morgan counts",
+        {"radius": 3, "features": True, "chiral": False},
+    ),
+    (
+        "chiral Morgan counts r2",
+        ["counts", "2", "--chiral", "--atoms"],
+        "morgan counts",
+        {"radius": 2, "features": False, "chiral": True},
+    ),
+    (
+        "Morgan bits 2048",
+        ["bits", "2", "2048", "--atoms"],
+        "morgan bits",
+        {"bits": 2048, "chiral": False},
+    ),
+    (
+        "atom pair counts",
+        ["apcounts", "0", "--atoms"],
+        "atom pair counts",
+        {"bits": 0, "chiral": False},
+    ),
+    (
+        "chiral atom pair bits 2048",
+        ["apbits", "2048", "--chiral", "--atoms"],
+        "atom pair bits",
+        {"bits": 2048, "chiral": True, "simulation": True},
+    ),
+    (
+        "torsion counts",
+        ["ttcounts", "0", "--atoms"],
+        "torsion counts",
+        {"bits": 0, "chiral": False},
+    ),
+    (
+        "torsion bits 2048",
+        ["ttbits", "2048", "--atoms"],
+        "torsion bits",
+        {"bits": 2048, "chiral": False, "simulation": True},
+    ),
+    (
+        "RDKit path counts",
+        ["rdkitcounts", "7", "0", "--atoms"],
+        "rdkit counts",
+        {"bits": 0},
+    ),
+    (
+        "RDKit path counts branchedPaths=False",
+        ["rdkitcounts", "7", "0", "--linear", "--atoms"],
+        "rdkit counts",
+        {"bits": 0, "branchedPaths": False},
+    ),
+    (
+        "RDKit path bits 2048",
+        ["rdkitbits", "7", "2048", "--atoms"],
+        "rdkit bits",
+        {"bits": 2048},
+    ),
+    (
+        "layered bits",
+        ["layered", "63", "7", "2048", "--atoms"],
+        "layered",
+        {"flags": 0x3F, "maxPath": 7, "bits": 2048},
+    ),
+]
+
+
+def atom_subsets(smiles: str, seed: int) -> tuple[list[int], list[int]]:
+    """Random fromAtoms (often empty) and ignoreAtoms (often empty) for a
+    molecule, the same on every run."""
+    count = Chem.MolFromSmiles(smiles).GetNumAtoms()
+    rng = random.Random(seed)
+    from_atoms = []
+    if rng.random() < 0.8:
+        from_atoms = rng.sample(range(count), rng.randint(1, min(3, count)))
+    ignore_atoms = []
+    if rng.random() < 0.6:
+        ignore_atoms = rng.sample(range(count), rng.randint(1, min(2, count)))
+    return from_atoms, ignore_atoms
+
+
+def atom_list(atoms: list[int]) -> str:
+    return ",".join(map(str, atoms)) if atoms else "-"
+
+
+def compare_with_atoms(
+    job: tuple[str, list[int], list[int], list[str]],
+) -> list[tuple[str, tuple] | None]:
+    """As compare, for one molecule with its fromAtoms and ignoreAtoms."""
+    smiles, from_atoms, ignore_atoms, rows = job
+    molecule = Chem.MolFromSmiles(smiles)
+    outcomes = []
+    for k, ((name, _, kind, options), row) in enumerate(zip(ATOM_MODES, rows)):
+        if row.startswith("ERROR"):
+            outcomes.append(("error", (smiles, row)) if k == 0 else None)
+            continue
+        if kind.endswith("counts"):
+            ours = parse_counts(row)
+        else:
+            ours = [int(x) for x in row.split()]
+        theirs = rdkit_result(kind, options, molecule, from_atoms, ignore_atoms)
+        example = (smiles, from_atoms, ignore_atoms, ours, theirs)
+        outcomes.append(None if ours == theirs else (name, example))
+    return outcomes
+
+
+def check_atom_subsets(label, smis, executable, pool, jobs) -> None:
+    """Compares the fingerprints that take fromAtoms and ignoreAtoms, with
+    random ones for each molecule."""
+    subsets = [atom_subsets(s, k) for k, s in enumerate(smis)]
+    lines = [f"{s} {atom_list(f)} {atom_list(i)}" for s, (f, i) in zip(smis, subsets)]
+    outputs = []
+    for mode in ATOM_MODES:
+        rows, _ = checklib.run_lines([executable, *mode[1]], lines, jobs)
+        outputs.append(rows)
+    jobs_list = [
+        (s, f, i, [rows[k] for rows in outputs])
+        for k, (s, (f, i)) in enumerate(zip(smis, subsets))
+    ]
+    results = checklib.parallel_map(pool, compare_with_atoms, jobs_list, 20)
+    stats = Counter(n=len(smis))
+    examples = {}
+    for m in range(len(ATOM_MODES)):
+        for outcomes in results:
+            if outcomes[m] is not None:
+                key, example = outcomes[m]
+                stats[key] += 1
+                examples.setdefault(key, example)
+    print(f"== {label} with fromAtoms/ignoreAtoms: {dict(stats)}")
+    for key, example in examples.items():
+        print(f"   {key}: {example}")
 
 
 def isomers_of(smiles: str) -> list[str]:
@@ -444,6 +600,8 @@ def main() -> None:
             ("edge cases", edge),
         ]:
             check_set(label, molecules, executable, pool, args.jobs)
+        check_atom_subsets("NCI", nci, executable, pool, args.jobs)
+        check_atom_subsets("stereoisomers", stereo, executable, pool, args.jobs)
     check_similarity(smiles, executable, args.jobs)
 
 
