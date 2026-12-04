@@ -274,3 +274,73 @@ suite "MACCS keys":
     check toSeq(maccsKeys(parseSmiles("c1ccccc1.c1ccncc1.[Na+].[Cl-]")).onBits) ==
       @[35, 44, 49, 65, 98, 103, 121, 125, 134, 137, 145, 161, 162, 163, 165, 166]
     check maccsKeys(Mol()).count == 0 and maccsKeys(Mol()).len == 167
+
+suite "pattern fingerprint":
+  # from RDKit's Chem.PatternFingerprint
+  test "same bits as RDKit":
+    check toSeq(patternFingerprint(parseSmiles("CC(=O)Oc1ccccc1C(=O)O"), 256).onBits) ==
+      @[
+        0, 1, 4, 5, 9, 10, 11, 13, 15, 21, 22, 24, 27, 28, 29, 35, 36, 37, 38, 39, 40,
+        41, 42, 46, 47, 48, 49, 52, 53, 54, 59, 61, 62, 68, 71, 72, 81, 83, 84, 86, 87,
+        89, 90, 92, 94, 96, 97, 100, 103, 104, 105, 106, 107, 108, 109, 110, 111, 114,
+        118, 119, 120, 123, 124, 127, 130, 131, 133, 134, 136, 137, 138, 139, 140, 141,
+        143, 144, 146, 149, 151, 152, 154, 155, 158, 160, 161, 165, 168, 169, 170, 172,
+        173, 175, 176, 177, 178, 179, 180, 181, 183, 184, 185, 186, 187, 189, 190, 191,
+        193, 195, 199, 202, 204, 205, 209, 212, 213, 214, 217, 218, 219, 225, 227, 228,
+        230, 232, 233, 234, 235, 239, 240, 244, 246, 247, 251, 252, 253, 254,
+      ]
+    check toSeq(
+      patternFingerprint(
+        parseSmiles("O=c1cc[nH]cc1"), 256, tautomericFingerprint = true
+      ).onBits
+    ) ==
+      @[
+        0, 8, 9, 11, 14, 15, 16, 21, 25, 29, 32, 33, 37, 38, 40, 45, 53, 54, 56, 59, 68,
+        71, 84, 87, 91, 95, 97, 100, 102, 105, 107, 110, 111, 115, 119, 121, 123, 127,
+        130, 131, 133, 134, 136, 137, 138, 139, 140, 141, 143, 150, 151, 154, 155, 158,
+        161, 165, 169, 171, 173, 177, 178, 180, 185, 188, 190, 195, 199, 201, 204, 209,
+        212, 213, 217, 218, 219, 222, 225, 227, 228, 230, 231, 232, 234, 235, 239, 244,
+        245, 249, 251, 252, 254,
+      ]
+
+  test "a substructure's bits are a subset":
+    let molecule = patternFingerprint(parseSmiles("CC(=O)Oc1ccccc1C(=O)O"))
+    for smiles in ["c1ccccc1", "CC(=O)O", "OC(=O)c1ccccc1", "C"]:
+      let substructure = patternFingerprint(parseSmiles(smiles))
+      check tversky(substructure, molecule, 1.0, 0.0) == 1.0
+    check tversky(patternFingerprint(parseSmiles("c1ccncc1")), molecule, 1.0, 0.0) < 1.0
+
+  test "bad arguments":
+    expect ValueError:
+      discard patternFingerprint(parseSmiles("C"), 0)
+    check patternFingerprint(Mol()).count == 0
+
+suite "layered fingerprint":
+  # from RDKit's Chem.LayeredFingerprint
+  test "same bits as RDKit":
+    let aspirin = parseSmiles("CC(=O)Oc1ccccc1C(=O)O")
+    check layeredFingerprint(aspirin, nBits = 256).count == 196
+    check toSeq(layeredFingerprint(aspirin, nBits = 256).onBits)[0 .. 9] ==
+      @[1, 3, 4, 5, 6, 7, 9, 10, 11, 12]
+    check toSeq(
+      layeredFingerprint(aspirin, substructureLayers, maxPath = 4, nBits = 256).onBits
+    ) ==
+      @[
+        7, 14, 20, 28, 30, 37, 46, 48, 55, 62, 75, 77, 78, 83, 89, 92, 98, 99, 102, 104,
+        110, 119, 136, 151, 152, 153, 162, 188, 193, 195, 204, 217, 225, 230, 242, 246,
+        247, 248,
+      ]
+
+  test "substructure layers screen substructures":
+    let molecule =
+      layeredFingerprint(parseSmiles("CC(=O)Oc1ccccc1C(=O)O"), substructureLayers)
+    for smiles in ["c1ccccc1", "CC(=O)O", "OC(=O)c1ccccc1"]:
+      let substructure = layeredFingerprint(parseSmiles(smiles), substructureLayers)
+      check tversky(substructure, molecule, 1.0, 0.0) == 1.0
+
+  test "bad arguments":
+    expect ValueError:
+      discard layeredFingerprint(parseSmiles("C"), nBits = 0)
+    expect ValueError:
+      discard layeredFingerprint(parseSmiles("C"), minPath = 3, maxPath = 2)
+    check layeredFingerprint(parseSmiles("C")).count == 0

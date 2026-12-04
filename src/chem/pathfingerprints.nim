@@ -8,9 +8,12 @@
 ## hashes and the number of atoms. Each feature sets `nBitsPerFeature` bits:
 ## its hash, then further bits drawn from a random generator seeded with
 ## it.
+##
+## RDKit's layered fingerprint (`Chem.LayeredFingerprint`) is built on the
+## same subgraphs, hashed in up to six layers of increasing detail.
 
 import std/[tables, sets, algorithm]
-import ./[mol, bitvect, fphash]
+import ./[mol, bitvect, fphash, rings]
 
 func pathAtomInvariants(m: Mol): seq[uint32] =
   ## RDKit's atom invariants for this fingerprint: element and aromaticity.
@@ -239,3 +242,118 @@ func rdkitFingerprint*(
     m, minPath, maxPath, nBitsPerFeature, useHs, branchedPaths, useBondOrder, nBits
   ):
     result.incl int(id)
+
+type FingerprintLayer* = enum
+  ## The layers of `layeredFingerprint`, as RDKit's `layerFlags` bits.
+  flTopology ## subgraph shape only (0x01)
+  flBondOrder ## and bond orders, aromatic bonds as single (0x02)
+  flAtomTypes ## and elements (0x04)
+  flRingMembership ## ring bonds (0x08)
+  flRingSize ## smallest ring size of each bond (0x10)
+  flAromaticity ## aromatic atoms (0x20)
+
+const
+  allFingerprintLayers* = {flTopology .. flAromaticity}
+  substructureLayers* = {flTopology, flBondOrder, flAtomTypes}
+    ## RDKit's `substructLayers` (0x07)
+
+func smallestBondRingSizes(m: Mol): seq[int] =
+  ## For each bond, the size of the smallest ring (of the symmetrized SSSR,
+  ## RDKit's ring information) that contains it, or 0.
+  result = newSeq[int](m.numBonds)
+  for ring in symmetrizedSssr(m):
+    for bondIndex in ringBondIndices(m, ring):
+      if result[bondIndex] == 0 or ring.len < result[bondIndex]:
+        result[bondIndex] = ring.len
+
+func orderedDegrees(first, second: int): (uint32, uint32) =
+  ## Two degrees, the larger first.
+  (uint32(max(first, second)), uint32(min(first, second)))
+
+func layeredFingerprint*(
+    m: Mol, layers = allFingerprintLayers, minPath = 1, maxPath = 7, nBits = 2048
+): BitVect =
+  ## RDKit's layered fingerprint (`Chem.LayeredFingerprint` with the same
+  ## settings; `layers` stands for `layerFlags`). Each subgraph of `minPath`
+  ## to `maxPath` bonds, ignoring bonds to hydrogen atoms, sets one bit per
+  ## layer, each layer describing its bonds in more detail. With
+  ## `substructureLayers`, a substructure's bits are a subset of the
+  ## molecule's, as for `patternFingerprint`. RDKit's `branchedPaths =
+  ## False` isn't offered: RDKit then hashes atom paths as if they were
+  ## bonds.
+  if minPath < 1 or maxPath < minPath:
+    raise newException(ValueError, "need 1 <= minPath <= maxPath")
+  if nBits <= 0:
+    raise newException(ValueError, "nBits must be positive")
+  result = initBitVect(nBits)
+  let ringSizes = smallestBondRingSizes(m)
+  var degrees = newSeq[int](m.numAtoms)
+  var layerHashes: array[FingerprintLayer, seq[uint32]] # reused for each subgraph
+  for subgraph in branchedSubgraphs(m, minPath, maxPath, useHs = false):
+    var atomsInSubgraph = 0
+    for bondIndex in subgraph:
+      for atom in [m.bonds[bondIndex].a, m.bonds[bondIndex].b]:
+        if degrees[atom] == 0:
+          inc atomsInSubgraph
+        inc degrees[atom]
+    for hashes in layerHashes.mitems:
+      hashes.setLen(0)
+    for bondIndex in subgraph:
+      let bond = m.bonds[bondIndex]
+      # bonds of the subgraph sharing an atom with this one
+      let touching = uint32(degrees[bond.a] + degrees[bond.b] - 2)
+      let (higherDegree, lowerDegree) = orderedDegrees(degrees[bond.a], degrees[bond.b])
+      if flTopology in layers:
+        layerHashes[flTopology].add(
+          (touching mod 8) or ((higherDegree mod 8) shl 3) or (
+            (lowerDegree mod 8) shl 6
+          )
+        )
+      if flBondOrder in layers:
+        let bondHash =
+          if bond.order in {boSingle, boAromatic}:
+            1'u32
+          else:
+            rdkitBondType(bond.order)
+        layerHashes[flBondOrder].add(
+          (bondHash mod 8) or ((touching mod 8) shl 3) or ((higherDegree mod 8) shl 6) or
+            ((lowerDegree mod 8) shl 9)
+        )
+      if flAtomTypes in layers:
+        var firstElement = uint32(m.atoms[bond.a].element mod 128)
+        var secondElement = uint32(m.atoms[bond.b].element mod 128)
+        var firstDegree = uint32(degrees[bond.a])
+        var secondDegree = uint32(degrees[bond.b])
+        if firstElement < secondElement or
+            (firstElement == secondElement and firstDegree < secondDegree):
+          swap(firstElement, secondElement)
+          swap(firstDegree, secondDegree)
+        layerHashes[flAtomTypes].add(
+          firstElement or (secondElement shl 7) or ((firstDegree mod 8) shl 14) or
+            ((secondDegree mod 8) shl 17) or ((touching mod 8) shl 20)
+        )
+      if flRingMembership in layers and ringSizes[bondIndex] > 0:
+        layerHashes[flRingMembership].add 1
+      if flRingSize in layers:
+        layerHashes[flRingSize].add uint32(ringSizes[bondIndex] mod 8)
+      if flAromaticity in layers:
+        let aromaticAtoms =
+          uint32(m.atoms[bond.a].aromatic) + uint32(m.atoms[bond.b].aromatic)
+        # bit 0: either atom aromatic, bit 1: both
+        let aromaticHash =
+          (if aromaticAtoms > 0: 1'u32 else: 0'u32) or
+          (if aromaticAtoms == 2: 2'u32 else: 0'u32)
+        layerHashes[flAromaticity].add(aromaticHash or ((touching mod 8) shl 5))
+    for layer, hashes in layerHashes.mpairs:
+      if hashes.len == 0:
+        continue
+      hashes.sort()
+      hashes.add uint32(atomsInSubgraph)
+      hashes.add uint32(ord(layer) + 1)
+      var seed = 0'u32
+      for hash in hashes:
+        hashCombine(seed, hash)
+      result.incl int(seed mod uint32(nBits))
+    for bondIndex in subgraph:
+      degrees[m.bonds[bondIndex].a] = 0
+      degrees[m.bonds[bondIndex].b] = 0

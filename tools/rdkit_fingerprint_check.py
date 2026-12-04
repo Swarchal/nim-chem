@@ -21,6 +21,9 @@ compares, molecule by molecule:
   * RDKit path fingerprints: unfolded counts and bits, with the default
     settings and with shorter, linear, hydrogen-free or bond-order-free
     paths,
+  * pattern fingerprints (2048 and 1024 bits, plain and tautomeric),
+  * layered fingerprints (all layers, the substructure layers, each
+    ring and aromaticity layer alone, shorter paths),
 and on edge cases (all isotopes RDKit knows and some it doesn't, labelled
 dummy atoms, molecules with over 1,000 atoms matching a feature pattern),
 plus similarities between random pairs (Tanimoto, Dice, cosine, Tversky),
@@ -147,6 +150,33 @@ for _path_options in [
 MODES.append(
     ("RDKit path bits 1024", ["rdkitbits", "7", "1024"], "rdkit bits", {"bits": 1024})
 )
+for _flags, _max_path, _bits in [
+    (0x3F, 7, 2048),
+    (0x07, 7, 2048),
+    (0x3F, 5, 1024),
+    (0x01, 7, 2048),
+    (0x08, 7, 2048),
+    (0x10, 7, 2048),
+    (0x20, 7, 2048),
+]:
+    MODES.append(
+        (
+            f"layered bits flags={_flags:#04x} maxPath={_max_path} {_bits}",
+            ["layered", str(_flags), str(_max_path), str(_bits)],
+            "layered",
+            {"flags": _flags, "maxPath": _max_path, "bits": _bits},
+        )
+    )
+for _bits in [2048, 1024]:
+    for _tautomeric in [False, True]:
+        MODES.append(
+            (
+                f"pattern bits {_bits}{' tautomeric' if _tautomeric else ''}",
+                ["pattern", str(_bits), *(["--tautomeric"] if _tautomeric else [])],
+                "pattern",
+                {"bits": _bits, "tautomeric": _tautomeric},
+            )
+        )
 
 
 @functools.cache
@@ -204,6 +234,19 @@ def rdkit_result(kind: str, options: dict, molecule):
         return [Chem.GetNumPiElectrons(atom) for atom in molecule.GetAtoms()]
     if kind == "maccs":
         return list(MACCSkeys.GenMACCSKeys(molecule).GetOnBits())
+    if kind == "layered":
+        fingerprint = Chem.LayeredFingerprint(
+            molecule,
+            layerFlags=options["flags"],
+            maxPath=options["maxPath"],
+            fpSize=options["bits"],
+        )
+        return list(fingerprint.GetOnBits())
+    if kind == "pattern":
+        fingerprint = Chem.PatternFingerprint(
+            molecule, fpSize=options["bits"], tautomerFingerprints=options["tautomeric"]
+        )
+        return list(fingerprint.GetOnBits())
     generator = other_generator(kind, tuple(sorted(options.items())))
     if kind.endswith("bits"):
         return list(generator.GetFingerprint(molecule).GetOnBits())

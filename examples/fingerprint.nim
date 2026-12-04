@@ -14,6 +14,8 @@
 ##               [--nobondorder]
 ## Others:
 ##   fingerprint maccs         MACCS keys (on-bit indices)
+##   fingerprint pattern [nBits] [--tautomeric]   pattern fingerprint (on bits)
+##   fingerprint layered [layerFlags] [maxPath] [nBits]   layered fingerprint
 ##   fingerprint pi            per-atom pi electron counts
 ## A line that can't be read gives "ERROR message".
 
@@ -22,7 +24,7 @@ import chem
 
 const modes = [
   "counts", "bits", "invariants", "similarity", "apcounts", "ttcounts", "apbits",
-  "ttbits", "rdkitcounts", "rdkitbits", "maccs", "pi",
+  "ttbits", "rdkitcounts", "rdkitbits", "maccs", "pattern", "layered", "pi",
 ]
 let args = commandLineParams()
 if args.len == 0 or args[0] notin modes:
@@ -107,6 +109,21 @@ proc otherFingerprint(m: Mol): string =
       )
   of "maccs":
     bitsLine(maccsKeys(m))
+  of "layered":
+    var layers: set[FingerprintLayer]
+    let flags = number(0, 0x3F)
+    for layer in FingerprintLayer:
+      if (flags and (1 shl ord(layer))) != 0:
+        layers.incl layer
+    bitsLine(
+      layeredFingerprint(m, layers, maxPath = number(1, 7), nBits = number(2, 2048))
+    )
+  of "pattern":
+    bitsLine(
+      patternFingerprint(
+        m, number(0, 2048), tautomericFingerprint = "--tautomeric" in args
+      )
+    )
   else:
     toSeq(0 ..< m.numAtoms).mapIt($numPiElectrons(m, it)).join(" ")
 
