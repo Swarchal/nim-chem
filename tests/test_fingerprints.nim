@@ -388,3 +388,58 @@ suite "fromAtoms and ignoreAtoms":
       discard atomPairCounts(phenetole, ignoreAtoms = [-1])
     expect ValueError:
       discard layeredFingerprint(phenetole, fromAtoms = [100])
+
+suite "generator options":
+  # from RDKit's fingerprint generators with the same options
+  let pyridine = parseSmiles("OCCc1ccncc1")
+
+  test "count simulation and bounds":
+    check toSeq(morganFingerprint(pyridine, nBits = 64, countSimulation = true).onBits) ==
+      @[
+        0, 1, 4, 5, 6, 12, 13, 16, 20, 24, 25, 28, 32, 33, 36, 40, 41, 42, 44, 52, 53,
+        56, 57, 60,
+      ]
+    check toSeq(atomPairFingerprint(pyridine, 64, countBounds = [1, 3]).onBits) ==
+      @[2, 8, 9, 10, 11, 12, 14, 18, 20, 28, 30, 44, 45, 46, 47, 48, 50, 62, 63]
+    expect ValueError:
+      discard atomPairFingerprint(pyridine, 64, countBounds = [])
+
+  test "custom invariants and redundant environments":
+    var elements: seq[uint32]
+    for atom in pyridine.atoms:
+      elements.add uint32(atom.element)
+    var counts = toSeq(morganCounts(pyridine, 1, atomInvariants = elements).pairs)
+    counts.sort()
+    check counts ==
+      @[
+        (6'u32, 7),
+        (7'u32, 1),
+        (8'u32, 1),
+        (594382387'u32, 1),
+        (3205496385'u32, 1),
+        (3764335124'u32, 2),
+        (3764335127'u32, 2),
+        (3764335403'u32, 1),
+        (3768580062'u32, 1),
+        (3768580064'u32, 1),
+      ]
+    check morganCounts(pyridine, includeRedundantEnvironments = true).len == 19
+    check morganCounts(pyridine).len == 18
+    expect ValueError:
+      discard morganCounts(pyridine, atomInvariants = [1'u32])
+
+suite "2D pharmacophores":
+  test "Gobbi pharmacophores as RDKit":
+    check gobbiFactory().len == 39972
+    check gobbiFactory().families == @["AG", "AR", "BG", "HA", "HD", "LH", "RR", "X"]
+    check toSeq(gobbiFingerprint(parseSmiles("OCCc1ccncc1")).onBits) ==
+      @[64, 71, 78, 116, 123, 151, 158, 14869, 15200, 16524, 16855]
+
+  test "bad factories":
+    let features = [PharmacophoreFeature(family: "A", smarts: "[#7]")]
+    expect ValueError:
+      discard initPharmacophoreFactory(features, [(2, 3)], maxPointCount = 4)
+    expect ValueError:
+      discard initPharmacophoreFactory(features, [(3, 2)])
+    expect ValueError:
+      discard initPharmacophoreFactory(features, [(2, 5), (4, 6)])

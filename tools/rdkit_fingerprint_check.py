@@ -26,6 +26,10 @@ compares, molecule by molecule:
     ring and aromaticity layer alone, shorter paths),
   * Morgan, atom-pair, torsion, RDKit path and layered fingerprints with
     random fromAtoms and ignoreAtoms for each molecule,
+  * custom atom and bond invariants, count simulation with other bounds,
+    Morgan's onlyNonzeroInvariants and includeRedundantEnvironments,
+  * 2D pharmacophores (Gobbi's, and a custom factory), bits and counts,
+  * 3D atom pairs of molecules RDKit embeds,
 and on edge cases (all isotopes RDKit knows and some it doesn't, labelled
 dummy atoms, molecules with over 1,000 atoms matching a feature pattern),
 plus similarities between random pairs (Tanimoto, Dice, cosine, Tversky),
@@ -34,12 +38,17 @@ from ours.
 """
 
 import functools
+import os
 import random
+import subprocess
+import tempfile
 from collections import Counter
 
 from rdkit import Chem, DataStructs, RDLogger
 from rdkit.Chem import rdFingerprintGenerator as G
-from rdkit.Chem import MACCSkeys
+from rdkit.Chem import AllChem, ChemicalFeatures, MACCSkeys
+from rdkit.Chem.Pharm2D import Generate, Gobbi_Pharm2D
+from rdkit.Chem.Pharm2D.SigFactory import SigFactory
 from rdkit.Chem import rdMolDescriptors as D
 from rdkit.Chem.EnumerateStereoisomers import (
     EnumerateStereoisomers,
@@ -152,6 +161,132 @@ for _path_options in [
 MODES.append(
     ("RDKit path bits 1024", ["rdkitbits", "7", "1024"], "rdkit bits", {"bits": 1024})
 )
+# custom invariants, count bounds and the other generator options
+MODES += [
+    (
+        "feature Morgan counts r3 onlyNonzeroInvariants",
+        ["counts", "3", "--features", "--nonzero"],
+        "morgan counts",
+        {
+            "radius": 3,
+            "features": True,
+            "chiral": False,
+            "extras": {"onlyNonzeroInvariants": True},
+        },
+    ),
+    (
+        "Morgan counts includeRedundantEnvironments",
+        ["counts", "2", "--redundant"],
+        "morgan counts",
+        {
+            "radius": 2,
+            "chiral": False,
+            "extras": {"includeRedundantEnvironments": True},
+        },
+    ),
+    (
+        "Morgan counts GetMorganAtomInvGen(False)",
+        ["counts", "2", "--noring"],
+        "morgan counts",
+        {"radius": 2, "chiral": False, "extras": {"noring": True}},
+    ),
+    (
+        "Morgan counts custom invariants",
+        ["counts", "2", "--custom"],
+        "morgan counts",
+        {"radius": 2, "chiral": False, "custom": True},
+    ),
+    (
+        "chiral Morgan counts custom invariants",
+        ["counts", "2", "--custom", "--chiral"],
+        "morgan counts",
+        {"radius": 2, "chiral": True, "custom": True},
+    ),
+    (
+        "Morgan counts folded 1024",
+        ["counts", "2", "1024"],
+        "morgan counts",
+        {"radius": 2, "chiral": False, "bits": 1024},
+    ),
+    (
+        "Morgan bits countSimulation",
+        ["bits", "2", "2048", "--countsim"],
+        "morgan bits",
+        {"bits": 2048, "chiral": False, "extras": {"countSimulation": True}},
+    ),
+    (
+        "Morgan bits r3 1024 countBounds=[1, 3, 5]",
+        ["bits", "3", "1024", "--countsim", "--bounds=1,3,5"],
+        "morgan bits",
+        {
+            "radius": 3,
+            "bits": 1024,
+            "chiral": False,
+            "extras": {"countSimulation": True, "countBounds": (1, 3, 5)},
+        },
+    ),
+    (
+        "atom pair counts custom invariants",
+        ["apcounts", "0", "--custom"],
+        "atom pair counts",
+        {"bits": 0, "chiral": False, "custom": True},
+    ),
+    (
+        "atom pair bits 1024 countBounds=[1, 3]",
+        ["apbits", "1024", "--bounds=1,3"],
+        "atom pair bits",
+        {"bits": 1024, "chiral": False, "simulation": True, "bounds": [1, 3]},
+    ),
+    (
+        "torsion counts custom invariants",
+        ["ttcounts", "0", "--custom"],
+        "torsion counts",
+        {"bits": 0, "chiral": False, "custom": True},
+    ),
+    (
+        "torsion bits countBounds=[2, 4, 6]",
+        ["ttbits", "2048", "--bounds=2,4,6"],
+        "torsion bits",
+        {"bits": 2048, "chiral": False, "simulation": True, "bounds": [2, 4, 6]},
+    ),
+    (
+        "RDKit path counts custom invariants",
+        ["rdkitcounts", "7", "0", "--custom"],
+        "rdkit counts",
+        {"bits": 0, "custom": True},
+    ),
+    (
+        "RDKit path bits countSimulation",
+        ["rdkitbits", "7", "2048", "--countsim"],
+        "rdkit bits",
+        {"bits": 2048, "countSimulation": True},
+    ),
+    (
+        "RDKit path bits 1024 countBounds=[1, 2]",
+        ["rdkitbits", "7", "1024", "--countsim", "--bounds=1,2"],
+        "rdkit bits",
+        {"bits": 1024, "countSimulation": True, "bounds": [1, 2]},
+    ),
+    ("Gobbi pharmacophores", ["gobbi"], "pharmacophore bits", {"factory": "gobbi"}),
+    (
+        "Gobbi pharmacophore counts",
+        ["gobbicounts"],
+        "pharmacophore counts",
+        {"factory": "gobbi"},
+    ),
+    (
+        "custom pharmacophores",
+        ["pharm"],
+        "pharmacophore bits",
+        {"factory": "custom"},
+    ),
+    (
+        "custom pharmacophore counts",
+        ["pharmcounts"],
+        "pharmacophore counts",
+        {"factory": "custom"},
+    ),
+]
 for _flags, _max_path, _bits in [
     (0x3F, 7, 2048),
     (0x07, 7, 2048),
@@ -182,13 +317,23 @@ for _bits in [2048, 1024]:
 
 
 @functools.cache
-def morgan_generator(radius: int, bits: int, features: bool, chiral: bool):
-    """An RDKit Morgan generator, made once per process."""
+def morgan_generator(radius: int, bits: int, features: bool, chiral: bool, extras=()):
+    """An RDKit Morgan generator, made once per process. `extras`: sorted
+    (option, value) pairs among countSimulation, countBounds,
+    onlyNonzeroInvariants, includeRedundantEnvironments and noring (no
+    ring membership in the atom invariants)."""
+    extras = dict(extras)
     invariants = G.GetMorganFeatureAtomInvGen() if features else None
-    if bits:
-        return G.GetMorganGenerator(radius=radius, fpSize=bits, includeChirality=chiral)
+    if extras.pop("noring", False):
+        invariants = G.GetMorganAtomInvGen(False)
+    if "countBounds" in extras:
+        extras["countBounds"] = list(extras["countBounds"])
     return G.GetMorganGenerator(
-        radius=radius, includeChirality=chiral, atomInvariantsGenerator=invariants
+        radius=radius,
+        fpSize=bits or 2048,
+        includeChirality=chiral,
+        atomInvariantsGenerator=invariants,
+        **extras,
     )
 
 
@@ -196,20 +341,84 @@ def morgan_generator(radius: int, bits: int, features: bool, chiral: bool):
 def other_generator(kind: str, options: tuple):
     """An RDKit atom-pair, torsion or path generator, made once per process."""
     options = dict(options)
+    options.pop("custom", None)
     bits = options.pop("bits", 0) or 2048
+    bounds = options.pop("bounds", None)
+    extras = {"countBounds": list(bounds)} if bounds else {}
     if kind.startswith("atom pair"):
         return G.GetAtomPairGenerator(
             includeChirality=options["chiral"],
             countSimulation=options.get("simulation", True),
+            use2D=options.get("use2D", True),
             fpSize=bits,
+            **extras,
         )
     if kind.startswith("torsion"):
         return G.GetTopologicalTorsionGenerator(
             includeChirality=options["chiral"],
             countSimulation=options.get("simulation", True),
             fpSize=bits,
+            **extras,
         )
-    return G.GetRDKitFPGenerator(fpSize=bits, **options)
+    return G.GetRDKitFPGenerator(fpSize=bits, **options, **extras)
+
+
+PHARMACOPHORE_FDEF = """
+DefineFeature CO C=O
+  Family CO
+  Weights 1.0,1.0
+EndFeature
+DefineFeature AM1 [NX3;H2,H1;!$(NC=O)]
+  Family AM
+  Weights 1.0
+EndFeature
+DefineFeature AR6 a1aaaaa1
+  Family AR6
+  Weights 1.0,1.0,1.0,1.0,1.0,1.0
+EndFeature
+DefineFeature HAL [F,Cl,Br,I]
+  Family HAL
+  Weights 1.0
+EndFeature
+DefineFeature AM2 [nH]
+  Family AM
+  Weights 1.0
+EndFeature
+"""
+# (the same as `customFactory` in examples/fingerprint.nim)
+
+
+@functools.cache
+def pharmacophore_factory(name: str, counts: bool):
+    """RDKit's Gobbi signature factory, or the custom one, made once per
+    process, for bits or counts."""
+    if name == "gobbi":
+        features = Gobbi_Pharm2D.factory.featFactory
+        bins, prune = Gobbi_Pharm2D.defaultBins, True
+    else:
+        features = ChemicalFeatures.BuildFeatureFactoryFromString(PHARMACOPHORE_FDEF)
+        bins, prune = [(1, 2), (2, 4), (4, 7), (7, 12)], False
+    factory = SigFactory(
+        features,
+        useCounts=counts,
+        minPointCount=2,
+        maxPointCount=3,
+        trianglePruneBins=prune,
+    )
+    factory.SetBins(bins)
+    factory.Init()
+    return factory
+
+
+def custom_invariants(molecule) -> dict:
+    """The custom invariants our example's --custom flag uses."""
+    return {
+        "customAtomInvariants": [
+            atom.GetAtomicNum() * 7 + int(atom.GetIsAromatic())
+            for atom in molecule.GetAtoms()
+        ],
+        "customBondInvariants": [k % 3 + 1 for k in range(molecule.GetNumBonds())],
+    }
 
 
 def parse_counts(line: str) -> dict[int, int]:
@@ -232,15 +441,34 @@ def rdkit_result(
         if options["features"]:
             return list(D.GetFeatureInvariants(molecule))
         return list(D.GetConnectivityInvariants(molecule))
-    if kind == "morgan counts":
+    if options.get("custom"):
+        custom = custom_invariants(molecule)
+        if not kind.startswith("morgan"):
+            del custom["customBondInvariants"]
+        atoms.update(custom)
+    if kind in ("morgan counts", "morgan bits"):
+        extras = tuple(sorted(options.get("extras", {}).items()))
         generator = morgan_generator(
-            options["radius"], 0, options["features"], options["chiral"]
+            options.get("radius", 2),
+            options.get("bits", 0),
+            options.get("features", False),
+            options["chiral"],
+            extras,
         )
-        fingerprint = generator.GetSparseCountFingerprint(molecule, **atoms)
+        if kind == "morgan bits":
+            return list(generator.GetFingerprint(molecule, **atoms).GetOnBits())
+        if options.get("bits"):
+            fingerprint = generator.GetCountFingerprint(molecule, **atoms)
+        else:
+            fingerprint = generator.GetSparseCountFingerprint(molecule, **atoms)
         return fingerprint.GetNonzeroElements()
-    if kind == "morgan bits":
-        generator = morgan_generator(2, options["bits"], False, options["chiral"])
-        return list(generator.GetFingerprint(molecule, **atoms).GetOnBits())
+    if kind.startswith("pharmacophore"):
+        counts = kind.endswith("counts")
+        factory = pharmacophore_factory(options["factory"], counts)
+        fingerprint = Generate.Gen2DFingerprint(molecule, factory)
+        if counts:
+            return fingerprint.GetNonzeroElements()
+        return list(fingerprint.GetOnBits())
     if kind == "pi":
         return [Chem.GetNumPiElectrons(atom) for atom in molecule.GetAtoms()]
     if kind == "maccs":
@@ -259,7 +487,14 @@ def rdkit_result(
             molecule, fpSize=options["bits"], tautomerFingerprints=options["tautomeric"]
         )
         return list(fingerprint.GetOnBits())
-    generator = other_generator(kind, tuple(sorted(options.items())))
+    generator = other_generator(
+        kind,
+        tuple(
+            sorted(
+                (k, tuple(v) if isinstance(v, list) else v) for k, v in options.items()
+            )
+        ),
+    )
     if kind.endswith("bits"):
         return list(generator.GetFingerprint(molecule, **atoms).GetOnBits())
     if options["bits"]:
@@ -267,13 +502,16 @@ def rdkit_result(
     return generator.GetSparseCountFingerprint(molecule, **atoms).GetNonzeroElements()
 
 
-def compare(job: tuple[str, list[str]]) -> list[tuple[str, tuple] | None]:
-    """For one molecule and its row of our output in each mode: per mode,
-    None if they agree, else (stat, example)."""
-    smiles, rows = job
+def compare(
+    job: tuple[str, list[str], list[int]],
+) -> list[tuple[str, tuple] | None]:
+    """For one molecule, its row of our output in each mode and the modes'
+    indices in MODES: per mode, None if they agree, else (stat, example)."""
+    smiles, rows, mode_indices = job
     molecule = Chem.MolFromSmiles(smiles)
     outcomes = []
-    for (name, _, kind, options), row in zip(MODES, rows):
+    for index, row in zip(mode_indices, rows):
+        name, _, kind, options = MODES[index]
         if row.startswith("ERROR"):
             # (errors are counted once, where invariants are compared)
             outcomes.append(("error", (smiles, row)) if kind == "invariants" else None)
@@ -431,6 +669,77 @@ def check_atom_subsets(label, smis, executable, pool, jobs) -> None:
         print(f"   {key}: {example}")
 
 
+def embedded_molblock(smiles: str) -> str | None:
+    """A 3D molfile of a molecule embedded by RDKit (with its hydrogens),
+    or None if embedding fails."""
+    molecule = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    if AllChem.EmbedMolecule(molecule, randomSeed=42) != 0:
+        return None
+    return Chem.MolToMolBlock(molecule)
+
+
+THREE_D_MODES = [
+    ("3D atom pair counts", ["apcounts", "0", "--3d"], {"bits": 0}),
+    ("3D atom pair counts 1024", ["apcounts", "1024", "--3d"], {"bits": 1024}),
+    ("3D atom pair bits", ["apbits", "2048", "--3d"], {"bits": 2048}),
+]
+
+
+def compare_3d(job: tuple[str, list[str]]) -> list[tuple[str, tuple] | None]:
+    """For one molfile and our rows for it: per 3D mode, None if RDKit
+    agrees, else (stat, example)."""
+    molblock, rows = job
+    molecule = Chem.MolFromMolBlock(molblock)
+    outcomes = []
+    for (name, _, options), row in zip(THREE_D_MODES, rows):
+        if row.startswith("ERROR") or molecule is None:
+            outcomes.append(("error", (row,)))
+            continue
+        kind = "atom pair bits" if name.endswith("bits") else "atom pair counts"
+        ours = parse_counts(row) if "counts" in name else [int(x) for x in row.split()]
+        options = {"chiral": False, "use2D": False, **options}
+        theirs = rdkit_result(kind, options, molecule)
+        smiles = Chem.MolToSmiles(molecule)
+        outcomes.append(None if ours == theirs else (name, (smiles, ours, theirs)))
+    return outcomes
+
+
+def check_3d(smiles: list[str], executable: str, pool, jobs: int) -> None:
+    """3D atom pairs of a sample of molecules (of up to 50 heavy atoms, to
+    keep embedding quick) embedded by RDKit, read back from an SD file by
+    both."""
+    small = [s for s in smiles if Chem.MolFromSmiles(s).GetNumAtoms() <= 50]
+    sample = random.Random(7).sample(small, min(600, len(small)))
+    molblocks = [
+        b for b in checklib.parallel_map(pool, embedded_molblock, sample, 10) if b
+    ]
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "embedded.sdf")
+        with open(path, "w") as handle:
+            for block in molblocks:
+                handle.write(block + "$$$$\n")
+        outputs = []
+        for _, arguments, _ in THREE_D_MODES:
+            command = [executable, *arguments, f"--sdf={path}"]
+            output = subprocess.run(
+                command, capture_output=True, text=True, check=True
+            ).stdout
+            outputs.append(output.splitlines())
+    jobs_list = [(b, [rows[k] for rows in outputs]) for k, b in enumerate(molblocks)]
+    results = checklib.parallel_map(pool, compare_3d, jobs_list, 20)
+    stats = Counter(n=len(molblocks))
+    examples = {}
+    for m in range(len(THREE_D_MODES)):
+        for outcomes in results:
+            if outcomes[m] is not None:
+                key, example = outcomes[m]
+                stats[key] += 1
+                examples.setdefault(key, example)
+    print(f"== 3D atom pairs (embedded by RDKit): {dict(stats)}")
+    for key, example in examples.items():
+        print(f"   {key}: {example}")
+
+
 def isomers_of(smiles: str) -> list[str]:
     molecule = Chem.MolFromSmiles(smiles)
     if not Chem.FindMolChiralCenters(
@@ -526,26 +835,35 @@ def edge_cases() -> list[str]:
     return [x for x in edge if Chem.MolFromSmiles(x) is not None]
 
 
-def check_set(label, smis, executable, pool, jobs) -> None:
+def check_set(label, smis, executable, pool, jobs, pharmacophores=True) -> None:
     """Compares every mode on molecules given as RDKit SMILES (RDKit reads
-    them again, so atoms are in the order we see them)."""
+    them again, so atoms are in the order we see them). Without
+    `pharmacophores`, leaves out the pharmacophore modes, which RDKit's
+    Python code can't manage for very large molecules."""
+    mode_indices = [
+        k
+        for k, mode in enumerate(MODES)
+        if pharmacophores or not mode[2].startswith("pharmacophore")
+    ]
     outputs = []
-    for mode in MODES:
-        rows, _ = checklib.run_lines([executable, *mode[1]], smis, jobs)
+    for k in mode_indices:
+        rows, _ = checklib.run_lines([executable, *MODES[k][1]], smis, jobs)
         outputs.append(rows)
-    jobs_list = [(s, [rows[k] for rows in outputs]) for k, s in enumerate(smis)]
+    jobs_list = [
+        (s, [rows[k] for rows in outputs], mode_indices) for k, s in enumerate(smis)
+    ]
     results = checklib.parallel_map(pool, compare, jobs_list, 20)
     stats = Counter(n=len(smis))
     examples = {}
-    for m in range(len(MODES)):
+    for m in range(len(mode_indices)):
         for outcomes in results:
             if outcomes[m] is not None:
                 key, example = outcomes[m]
                 stats[key] += 1
                 examples.setdefault(key, example)
-    print(f"== {label}: {dict(stats)}")
+    print(f"== {label}: {dict(stats)}", flush=True)
     for key, example in examples.items():
-        print(f"   {key}: {example}")
+        print(f"   {key}: {example}", flush=True)
 
 
 def check_similarity(smiles, executable, jobs) -> None:
@@ -599,9 +917,18 @@ def main() -> None:
             ("stereoisomers", stereo),
             ("edge cases", edge),
         ]:
-            check_set(label, molecules, executable, pool, args.jobs)
+            # (the edge cases include molecules of over 1,000 atoms)
+            check_set(
+                label,
+                molecules,
+                executable,
+                pool,
+                args.jobs,
+                pharmacophores=label != "edge cases",
+            )
         check_atom_subsets("NCI", nci, executable, pool, args.jobs)
         check_atom_subsets("stereoisomers", stereo, executable, pool, args.jobs)
+        check_3d(smiles, executable, pool, args.jobs)
     check_similarity(smiles, executable, args.jobs)
 
 

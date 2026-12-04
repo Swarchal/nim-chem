@@ -66,21 +66,23 @@ func nextNonNegativeInt*(generator: var MersenneTwister): uint32 =
   ## draws it from the generator (its top 31 bits).
   generator.next() shr 1
 
-const countBounds* = [1, 2, 4, 8]
-  ## RDKit's default count simulation: a feature seen at least 1, 2, 4 or 8
-  ## times sets 1, 2, 3 or 4 bits.
-
-func countSimulationSize*(nBits: int): int =
+func countSimulationSize*(nBits: int, countBounds: openArray[int]): int =
   ## How many feature slots a count-simulated fingerprint of `nBits` bits
-  ## has (each feature hash is folded to this, then given 4 bits).
+  ## has (each feature hash is folded to this, then given one bit per
+  ## bound).
+  if countBounds.len == 0:
+    raise newException(ValueError, "countBounds must not be empty")
   if nBits <= countBounds.len:
     raise newException(ValueError, "nBits must be more than " & $countBounds.len)
   nBits div countBounds.len
 
-func countSimulatedBits*[K](counts: CountTable[K], nBits: int): BitVect =
+func countSimulatedBits*[K](
+    counts: CountTable[K], nBits: int, countBounds: openArray[int]
+): BitVect =
   ## The bit vector RDKit makes from feature counts already folded to
-  ## `countSimulationSize(nBits)`: slot `s` seen `n` times sets bits
-  ## 4s .. 4s+k-1 for each bound in `countBounds` that `n` reaches.
+  ## `countSimulationSize(nBits, countBounds)`: slot `s` seen `n` times
+  ## sets bit `s * countBounds.len + k` for each bound `countBounds[k]`
+  ## that `n` reaches.
   result = initBitVect(nBits)
   for slot, count in counts:
     for k, bound in countBounds:
@@ -92,6 +94,29 @@ func foldedBits*[K](counts: CountTable[K], nBits: int): BitVect =
   result = initBitVect(nBits)
   for id in counts.keys:
     result.incl int(id)
+
+func simulatedOrFoldedBits*[K](
+    counts: CountTable[K],
+    nBits: int,
+    countSimulation: bool,
+    countBounds: openArray[int],
+): BitVect =
+  ## The bits for feature counts already folded to `featureSlots(...)`.
+  if countSimulation:
+    countSimulatedBits(counts, nBits, countBounds)
+  else:
+    foldedBits(counts, nBits)
+
+func featureSlots*(
+    nBits: int, countSimulation: bool, countBounds: openArray[int]
+): int =
+  ## How many slots features are folded to before they become bits.
+  if nBits <= 0:
+    raise newException(ValueError, "nBits must be positive")
+  if countSimulation:
+    countSimulationSize(nBits, countBounds)
+  else:
+    nBits
 
 func atomMask*(m: Mol, atoms: openArray[int], name: string): seq[bool] =
   ## A flag per atom of `m`, set for `atoms` (`fromAtoms` or

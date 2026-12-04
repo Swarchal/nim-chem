@@ -166,7 +166,10 @@ echo parseSmiles("Oc1ccncc1").canonicalTautomer.toSmiles  # O=c1cc[nH]cc1
   paths, with or without H and bond orders), RDKit's layered fingerprint
   (`layeredFingerprint`, any of its six layers), the pattern fingerprint
   for substructure screening (`patternFingerprint`, optionally with
-  tautomer-insensitive bits) and MACCS keys (`maccsKeys`), all with
+  tautomer-insensitive bits), MACCS keys (`maccsKeys`) and 2D
+  pharmacophore fingerprints (`pharmacophoreFingerprint`,
+  `pharmacophoreCounts`: RDKit's `Pharm2D`, with the Gobbi pharmacophores,
+  `gobbiFingerprint`, or your own features and distance bins), all with
   RDKit's IDs and bits; the pi electron counts atom pairs use
   (`numPiElectrons`, with RDKit's hybridization) and radical electrons
   (`numRadicalElectrons`). Similarity: Tanimoto, Dice, cosine and Tversky
@@ -174,7 +177,14 @@ echo parseSmiles("Oc1ccncc1").canonicalTautomer.toSmiles  # O=c1cc[nH]cc1
   `includeChirality`, R/S and E/Z are hashed in as RDKit does. As in
   RDKit, Morgan, atom-pair, torsion, path and layered fingerprints can be
   limited to features from some atoms (`fromAtoms`), and all but Morgan
-  and layered can leave atoms out (`ignoreAtoms`). `BitVect`
+  and layered can leave atoms out (`ignoreAtoms`). RDKit's other generator
+  options are there too: custom atom and bond invariants
+  (`atomInvariants`, `bondInvariants`), count simulation with any bounds
+  (`countSimulation`, `countBounds`, also for Morgan and path
+  fingerprints), Morgan's `onlyNonzeroInvariants` and
+  `includeRedundantEnvironments`, feature invariants from your own
+  patterns, and 3D atom pairs (`use2D = false`, distances from the
+  coordinates). `BitVect`
   also converts to and from bit strings. Safe to call from threads
   (`gcsafe`).
 - **2D layout** (`compute2DCoords`, `with2DCoords`): regular rings
@@ -230,6 +240,7 @@ echo parseSmiles("Oc1ccncc1").canonicalTautomer.toSmiles  # O=c1cc[nH]cc1
 | `chem/pathfingerprints` | RDKit path and layered fingerprints |
 | `chem/patternfingerprint` | RDKit pattern fingerprint |
 | `chem/maccs` | MACCS keys |
+| `chem/pharmacophores` | 2D pharmacophore fingerprints (Gobbi and your own) |
 | `chem/electrons` | pi and radical electron counts |
 | `chem/bitvect` | `BitVect`, similarity measures |
 | `chem/depict` | 2D layout |
@@ -257,7 +268,10 @@ batches and RDKit's side in a process pool, sharing helpers in
 `tools/checklib.py`. The standardize and tautomer checks cache RDKit's
 results in `~/.cache/nim-chem-checks`, keyed by the inputs and the RDKit
 version (`--no-cache` recomputes them). Timings they print are summed over
-processes, so compare speeds with `--jobs 1`.
+processes, so compare speeds with `--jobs 1`. Each process's memory is
+capped (three quarters of the machine's, shared between `--jobs`
+processes), so a runaway one fails with `MemoryError` rather than
+exhausting the machine.
 
 On RDKit's bundled 5K NCI set (4,991 molecules RDKit can read, written in
 Kekulé form): all formulas, exact masses and aromatic atom and bond counts agree,
@@ -310,9 +324,15 @@ fingerprints (all layers, the substructure layers, each ring and
 aromaticity layer alone, shorter paths); and pattern fingerprints (2048
 and 1024 bits, with and without tautomer bits); and Morgan, atom-pair,
 torsion, path and layered fingerprints with random `fromAtoms` and
-`ignoreAtoms` for each NCI molecule and stereoisomer: all are
+`ignoreAtoms` for each NCI molecule and stereoisomer; custom atom and
+bond invariants, other count bounds and Morgan's other options; and 2D
+pharmacophores (Gobbi's and a custom set of features and bins, bits and
+counts, for the NCI molecules and stereoisomers): all are
 identical to RDKit's, as are Tanimoto, Dice, cosine and Tversky
-similarities of 20,000 random pairs.
+similarities of 20,000 random pairs. 3D atom pairs agree for 597 of 598
+NCI molecules RDKit embeds; for the other, a five-coordinate phosphorus,
+RDKit keeps an H atom for its trigonal-bipyramidal stereo, which we don't
+read.
 Fingerprints are faster than RDKit's (ECFP4 for the NCI set: 58 vs 116 ms;
 FCFP4: 390 vs 763 ms; atom pairs 87 vs 252 ms; torsions 45 vs 326 ms;
 RDKit paths 2.9 vs 3.6 s; layered 3.7 vs 3.8 s; pattern 0.6 vs 0.8 s;
@@ -435,12 +455,22 @@ drawing the laid-out molecules as SVG 0.4 s (RDKit 3.2 s).
   constraints allow (e.g. hypervalent iodine under the default ones; pass
   `strict = false` or another preset), and rings or branches longer than
   4,095 symbols.
-- **Fingerprints**: Morgan, atom-pair, topological-torsion, RDKit path,
-  layered, pattern and MACCS only (no Avalon, pharmacophore, MHFP or 3D
-  fingerprints); no custom invariants or count bounds. `fromAtoms` and
+- **Fingerprints**: no Avalon fingerprints (RDKit's come from the
+  separate AvalonTools C library) or MHFP (its shingles are RDKit's own
+  canonical SMILES strings, which ours are not), and of RDKit's 3D
+  fingerprints only atom pairs (not 3D pharmacophores). `fromAtoms` and
   `ignoreAtoms` follow RDKit's generators, quirks included: Morgan has no
   `ignoreAtoms` (RDKit's generator ignores it), and a path-fingerprint
-  subgraph at two of the `fromAtoms` counts twice. Pattern and layered fingerprints are for molecules, not SMARTS
+  subgraph at two of the `fromAtoms` counts twice. Likewise Morgan has no
+  `includeRingMembership`, which RDKit's Python `GetMorganGenerator`
+  accepts but ignores; `connectivityInvariants(m, includeRingMembership =
+  false)` passed as `atomInvariants` gives `GetMorganAtomInvGen(False)`.
+  Feature invariants from your own patterns follow RDKit's C++ code (a
+  bit on every atom of each match): its Python
+  `GetMorganFeatureAtomInvGen(patterns)` ignores the patterns. 2D
+  pharmacophore features are given as (family, SMARTS) pairs, not RDKit
+  feature definition (`.fdef`) files, and only with shortest-path
+  topological distances (RDKit's defaults). Pattern and layered fingerprints are for molecules, not SMARTS
   queries (RDKit leaves out the bits of query atoms and bonds); the
   layered fingerprint has no `branchedPaths = False`, where RDKit hashes
   atom paths as bond paths. Chiral fingerprints use RDKit's legacy CIP labels, so they match

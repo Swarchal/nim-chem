@@ -17,6 +17,7 @@ import multiprocessing
 import multiprocessing.pool
 import os
 import pickle
+import resource
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -81,16 +82,34 @@ def smiles_file(args: argparse.Namespace) -> str:
 # Process pool
 
 
-def _init_worker() -> None:
+def memory_limit(processes: int) -> int:
+    """Bytes of address space each of `processes` processes may use: three
+    quarters of the machine's memory shared between them, and at least
+    1 GiB (an RDKit worker needs about 0.5 GiB of address space), so that a
+    runaway process fails with MemoryError rather than exhausting the
+    machine."""
+    total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    return max(total * 3 // 4 // max(processes, 1), 1 << 30)
+
+
+def limit_memory(limit: int) -> None:
+    """Caps this process's address space at `limit` bytes."""
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+
+def _init_worker(limit: int) -> None:
     from rdkit import RDLogger
 
     RDLogger.DisableLog("rdApp.*")
+    limit_memory(limit)
 
 
 def make_pool(jobs: int) -> multiprocessing.pool.Pool:
-    """A process pool whose workers have RDKit's logging turned off. Use it
-    as a context manager."""
-    return multiprocessing.Pool(jobs, initializer=_init_worker)
+    """A process pool whose workers have RDKit's logging turned off and
+    their memory capped (`memory_limit`). Use it as a context manager."""
+    return multiprocessing.Pool(
+        jobs, initializer=_init_worker, initargs=(memory_limit(jobs),)
+    )
 
 
 def parallel_map(
@@ -110,11 +129,16 @@ def parallel_map(
 # Running our examples
 
 
-def _run_batch(job: tuple[list[str], str]) -> tuple[str, float]:
-    command, text = job
+def _run_batch(job: tuple[list[str], str, int]) -> tuple[str, float]:
+    command, text, limit = job
     start = time.perf_counter()
     output = subprocess.run(
-        command, input=text, capture_output=True, text=True, check=True
+        command,
+        input=text,
+        capture_output=True,
+        text=True,
+        check=True,
+        preexec_fn=lambda: limit_memory(limit),
     ).stdout
     return output, time.perf_counter() - start
 
@@ -123,9 +147,12 @@ def run_texts(
     command: list[str], texts: Sequence[str], jobs: int
 ) -> tuple[list[str], float]:
     """Runs `command` once per text (given on its standard input), `jobs`
-    at a time. Returns the outputs in order and the summed run time."""
+    at a time, each with its memory capped (`memory_limit`). Returns the
+    outputs in order and the summed run time."""
+    limit = memory_limit(jobs)
     with ThreadPoolExecutor(max_workers=jobs) as executor:
-        results = list(executor.map(_run_batch, [(command, text) for text in texts]))
+        batches = [(command, text, limit) for text in texts]
+        results = list(executor.map(_run_batch, batches))
     return [output for output, _ in results], sum(seconds for _, seconds in results)
 
 

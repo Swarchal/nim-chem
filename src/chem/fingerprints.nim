@@ -39,10 +39,11 @@ func massShift(a: Atom): int =
   else:
     int(isotopeMass(a.element, a.isotope) - rdkitAtomicWeights[a.element])
 
-proc connectivityInvariants*(m: Mol): seq[uint32] =
+proc connectivityInvariants*(m: Mol, includeRingMembership = true): seq[uint32] =
   ## Per-atom starting invariants for ECFP-style fingerprints (RDKit's
   ## `GetConnectivityInvariants`): atomic number, degree including H, H
-  ## count, charge, isotope mass shift and ring membership.
+  ## count, charge, isotope mass shift and (unless `includeRingMembership`
+  ## is false) ring membership.
   let inRing = ringAtoms(m)
   result = newSeq[uint32](m.numAtoms)
   for i, a in m.atoms:
@@ -60,7 +61,7 @@ proc connectivityInvariants*(m: Mol): seq[uint32] =
       cast[uint32](a.massShift.int32),
     ]:
       hashCombine(x, v)
-    if inRing[i]:
+    if includeRingMembership and inRing[i]:
       hashCombine(x, 1)
     result[i] = x
 
@@ -84,19 +85,29 @@ const featureSmarts = [
 
 var featurePatterns {.threadvar.}: seq[Query] # parsed on first use
 
-proc featureInvariants*(m: Mol): seq[uint32] =
+proc featureInvariants*(m: Mol, patterns: openArray[Query] = []): seq[uint32] =
   ## Per-atom starting invariants for FCFP-style fingerprints (RDKit's
   ## `GetFeatureInvariants`): a bit set for each role the atom plays, in
-  ## the order donor, acceptor, aromatic, halogen, basic, acidic. As in
-  ## RDKit, only the first 1,000 atoms matching a pattern get its bit.
+  ## the order donor, acceptor, aromatic, halogen, basic, acidic; or, given
+  ## `patterns` (at most 32), bit `j` for every atom of each match of
+  ## `patterns[j]` (`GetMorganFeatureAtomInvGen(patterns)`). As in RDKit,
+  ## only the first 1,000 (unique) matches of a pattern count.
+  if patterns.len > 32:
+    raise newException(ValueError, "at most 32 feature patterns")
   featurePatterns.parsedOnce(featureSmarts)
   result = newSeq[uint32](m.numAtoms)
-  for j, q in featurePatterns:
-    # RDKit's SubstructMatch default: at most 1,000 matches per pattern
-    for match in m.substructMatches(q, uniquify = false, maxMatches = 1000):
-      result[match[0]] = result[match[0]] or (1'u32 shl j)
+  let patternsUsed =
+    if patterns.len > 0:
+      @patterns
+    else:
+      featurePatterns
+  for j, q in patternsUsed:
+    # RDKit's SubstructMatch defaults: unique matches, at most 1,000
+    for match in m.substructMatches(q, uniquify = true, maxMatches = 1000):
+      for atom in match:
+        result[atom] = result[atom] or (1'u32 shl j)
 
-func bondInvariants(
+func morganBondInvariants(
     m: Mol, useBondTypes, includeChirality: bool, labels: CipLabels
 ): seq[uint32] =
   ## RDKit's Morgan bond invariants: the bond type (or 1 without
@@ -128,24 +139,41 @@ func morganEnvironments*(
     useBondTypes = true,
     includeChirality = false,
     fromAtoms: openArray[int] = [],
+    bondInvariants: openArray[uint32] = [],
+    onlyNonzeroInvariants = false,
+    includeRedundantEnvironments = false,
 ): seq[MorganEnv] =
   ## The environments of a Morgan fingerprint built from per-atom
   ## `invariants`: every atom at radius 0, then each round's new
   ## environments (the same set as RDKit's, though within a round RDKit
   ## orders them differently). With `fromAtoms`, only environments centred
-  ## on those atoms (empty: all atoms).
+  ## on those atoms (empty: all atoms). `bondInvariants`, one per bond,
+  ## replace the bond types (and E/Z labels). As RDKit's options:
+  ## `onlyNonzeroInvariants` leaves out environments centred on atoms whose
+  ## starting invariant is 0, and `includeRedundantEnvironments` keeps
+  ## environments that cover the same bonds as earlier ones.
   let n = m.numAtoms
   if invariants.len != n:
     raise newException(ValueError, "need one invariant per atom")
+  if bondInvariants.len != 0 and bondInvariants.len != m.numBonds:
+    raise newException(ValueError, "need one bond invariant per bond")
   var included = atomMask(m, fromAtoms, "fromAtoms")
   if fromAtoms.len == 0:
     included.fill(true)
+  if onlyNonzeroInvariants:
+    for i in 0 ..< n:
+      if invariants[i] == 0:
+        included[i] = false
   let labels =
     if includeChirality:
       legacyCipLabels(m)
     else:
       initCipLabels(n, m.numBonds)
-  let bondInvariant = bondInvariants(m, useBondTypes, includeChirality, labels)
+  let bondInvariant =
+    if bondInvariants.len > 0:
+      @bondInvariants
+    else:
+      morganBondInvariants(m, useBondTypes, includeChirality, labels)
   var chiralAtoms = newSeq[bool](n) # atoms that have started hashing in R/S
   # per atom, the bonds within the current radius: `words` words each
   let words = (m.numBonds + 63) div 64
@@ -207,7 +235,7 @@ func morganEnvironments*(
     for (h, i) in round:
       for k in 0 ..< words:
         key[k] = nextHood[i * words + k]
-      if key in seen:
+      if key in seen and not includeRedundantEnvironments:
         dead[i] = true
       elif included[i]:
         seen.incl key
@@ -223,6 +251,26 @@ proc morganInvariants*(m: Mol, useFeatures = false): seq[uint32] =
   else:
     connectivityInvariants(m)
 
+proc morganFeatureIds(
+    m: Mol,
+    radius: int,
+    useFeatures, useBondTypes, includeChirality: bool,
+    onlyNonzeroInvariants, includeRedundantEnvironments: bool,
+    fromAtoms: openArray[int],
+    atomInvariants, bondInvariants: openArray[uint32],
+): seq[uint32] =
+  ## The bit ID (unfolded) of every environment.
+  let invariants =
+    if atomInvariants.len > 0:
+      @atomInvariants
+    else:
+      morganInvariants(m, useFeatures)
+  for e in morganEnvironments(
+    m, invariants, radius, useBondTypes, includeChirality, fromAtoms, bondInvariants,
+    onlyNonzeroInvariants, includeRedundantEnvironments,
+  ):
+    result.add e.id
+
 proc morganCounts*(
     m: Mol,
     radius = 2,
@@ -230,19 +278,34 @@ proc morganCounts*(
     useBondTypes = true,
     includeChirality = false,
     fromAtoms: openArray[int] = [],
+    onlyNonzeroInvariants = false,
+    includeRedundantEnvironments = false,
+    atomInvariants: openArray[uint32] = [],
+    bondInvariants: openArray[uint32] = [],
+    nBits = 0,
 ): CountTable[uint32] =
-  ## The unfolded Morgan fingerprint: how often each environment hash
-  ## occurs (RDKit's `GetSparseCountFingerprint`). With `fromAtoms`, only
+  ## The Morgan fingerprint as counts: how often each environment hash
+  ## occurs, unfolded (`nBits = 0`, RDKit's `GetSparseCountFingerprint`) or
+  ## folded to `nBits` (`GetCountFingerprint`). With `fromAtoms`, only
   ## environments centred on those atoms (RDKit's `fromAtoms`).
-  for e in morganEnvironments(
-    m,
-    morganInvariants(m, useFeatures),
-    radius,
-    useBondTypes,
-    includeChirality,
-    fromAtoms,
+  ## `atomInvariants` and `bondInvariants` (one per atom or bond) replace
+  ## the starting invariants (RDKit's `customAtomInvariants` and
+  ## `customBondInvariants`; e.g. `connectivityInvariants(m,
+  ## includeRingMembership = false)` for `GetMorganAtomInvGen(False)`).
+  ## `onlyNonzeroInvariants` and `includeRedundantEnvironments` are
+  ## `GetMorganGenerator`'s options.
+  if nBits < 0:
+    raise newException(ValueError, "nBits must not be negative")
+  for id in morganFeatureIds(
+    m, radius, useFeatures, useBondTypes, includeChirality, onlyNonzeroInvariants,
+    includeRedundantEnvironments, fromAtoms, atomInvariants, bondInvariants,
   ):
-    result.inc e.id
+    result.inc(
+      if nBits == 0:
+        id
+      else:
+        id mod uint32(nBits)
+    )
 
 proc morganFingerprint*(
     m: Mol,
@@ -252,19 +315,23 @@ proc morganFingerprint*(
     useBondTypes = true,
     includeChirality = false,
     fromAtoms: openArray[int] = [],
+    onlyNonzeroInvariants = false,
+    includeRedundantEnvironments = false,
+    atomInvariants: openArray[uint32] = [],
+    bondInvariants: openArray[uint32] = [],
+    countSimulation = false,
+    countBounds: openArray[int] = defaultCountBounds,
 ): BitVect =
   ## The Morgan fingerprint folded to `nBits` bits (RDKit's
   ## `GetFingerprint`; radius 2 is ECFP4, or FCFP4 with `useFeatures`).
-  ## With `fromAtoms`, only environments centred on those atoms.
-  if nBits <= 0:
-    raise newException(ValueError, "nBits must be positive")
-  result = initBitVect(nBits)
-  for e in morganEnvironments(
-    m,
-    morganInvariants(m, useFeatures),
-    radius,
-    useBondTypes,
-    includeChirality,
-    fromAtoms,
+  ## Options as for `morganCounts`; with `countSimulation`, a feature seen
+  ## at least `countBounds[k]` times sets its `k`-th bit (RDKit's
+  ## `countSimulation` and `countBounds`).
+  let slots = featureSlots(nBits, countSimulation, countBounds)
+  var counts = initCountTable[uint32]()
+  for id in morganFeatureIds(
+    m, radius, useFeatures, useBondTypes, includeChirality, onlyNonzeroInvariants,
+    includeRedundantEnvironments, fromAtoms, atomInvariants, bondInvariants,
   ):
-    result.incl int(e.id mod nBits.uint32)
+    counts.inc id mod uint32(slots)
+  simulatedOrFoldedBits(counts, nBits, countSimulation, countBounds)

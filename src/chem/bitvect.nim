@@ -5,6 +5,10 @@
 
 import std/[bitops, tables, math]
 
+const defaultCountBounds* = [1, 2, 4, 8]
+  ## RDKit's default count simulation: a feature seen at least 1, 2, 4 or 8
+  ## times sets 1, 2, 3 or 4 bits.
+
 type BitVect* = object
   size: int
   ones: int ## number of set bits, kept up to date

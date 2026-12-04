@@ -210,6 +210,7 @@ func pathFeatureIds(
     useHs, branchedPaths, useBondOrder: bool,
     foldTo: int,
     fromAtoms, ignoreAtoms: openArray[int],
+    atomInvariants: openArray[uint32],
 ): seq[uint32] =
   ## The IDs every feature sets (`nBitsPerFeature` each), modulo `foldTo`
   ## unless it is 0.
@@ -221,7 +222,13 @@ func pathFeatureIds(
   var ignored: seq[bool]
   if ignoreAtoms.len > 0:
     ignored = atomMask(m, ignoreAtoms, "ignoreAtoms")
-  let invariants = pathAtomInvariants(m)
+  let invariants =
+    if atomInvariants.len > 0:
+      @atomInvariants
+    else:
+      pathAtomInvariants(m)
+  if invariants.len != m.numAtoms:
+    raise newException(ValueError, "need one atom invariant per atom")
   let subgraphs =
     if branchedPaths:
       branchedSubgraphs(m, minPath, maxPath, useHs, fromAtoms, ignored)
@@ -253,6 +260,7 @@ func rdkitCounts*(
     useBondOrder = true,
     fromAtoms: openArray[int] = [],
     ignoreAtoms: openArray[int] = [],
+    atomInvariants: openArray[uint32] = [],
 ): CountTable[uint32] =
   ## How often each ID of the RDKit path fingerprint is set, unfolded
   ## (`nBits = 0`, RDKit's `GetSparseCountFingerprint`) or folded to
@@ -261,9 +269,13 @@ func rdkitCounts*(
   ## with a bond at one of those atoms (linear paths: starting at one),
   ## found from each atom in turn, so a subgraph at two of them counts
   ## twice. `ignoreAtoms`: no subgraphs through those atoms.
+  ## `atomInvariants`, one per atom, replace the element and aromaticity
+  ## that atoms are hashed by (RDKit's `customAtomInvariants`).
+  if nBits < 0:
+    raise newException(ValueError, "nBits must not be negative")
   for id in pathFeatureIds(
     m, minPath, maxPath, nBitsPerFeature, useHs, branchedPaths, useBondOrder, nBits,
-    fromAtoms, ignoreAtoms,
+    fromAtoms, ignoreAtoms, atomInvariants,
   ):
     result.inc id
 
@@ -278,21 +290,26 @@ func rdkitFingerprint*(
     useBondOrder = true,
     fromAtoms: openArray[int] = [],
     ignoreAtoms: openArray[int] = [],
+    atomInvariants: openArray[uint32] = [],
+    countSimulation = false,
+    countBounds: openArray[int] = defaultCountBounds,
 ): BitVect =
   ## RDKit's path fingerprint folded to `nBits` bits (`GetRDKitFPGenerator`
   ## and `Chem.RDKFingerprint` with the same settings): subgraphs of
   ## `minPath` to `maxPath` bonds (`branchedPaths = false`: linear paths
   ## only), bonds to hydrogen atoms included unless `useHs = false`, bond
-  ## orders hashed in unless `useBondOrder = false`. `fromAtoms` and
-  ## `ignoreAtoms` as for `rdkitCounts`.
-  if nBits <= 0:
-    raise newException(ValueError, "nBits must be positive")
-  result = initBitVect(nBits)
+  ## orders hashed in unless `useBondOrder = false`. `fromAtoms`,
+  ## `ignoreAtoms` and `atomInvariants` as for `rdkitCounts`. With
+  ## `countSimulation`, a feature seen at least `countBounds[k]` times sets
+  ## its `k`-th bit.
+  let slots = featureSlots(nBits, countSimulation, countBounds)
+  var counts = initCountTable[uint32]()
   for id in pathFeatureIds(
-    m, minPath, maxPath, nBitsPerFeature, useHs, branchedPaths, useBondOrder, nBits,
-    fromAtoms, ignoreAtoms,
+    m, minPath, maxPath, nBitsPerFeature, useHs, branchedPaths, useBondOrder, slots,
+    fromAtoms, ignoreAtoms, atomInvariants,
   ):
-    result.incl int(id)
+    counts.inc id
+  simulatedOrFoldedBits(counts, nBits, countSimulation, countBounds)
 
 type FingerprintLayer* = enum
   ## The layers of `layeredFingerprint`, as RDKit's `layerFlags` bits.
