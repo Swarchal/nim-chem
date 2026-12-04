@@ -43,7 +43,7 @@ echo parseSmiles("Oc1ccncc1").canonicalTautomer.toSmiles  # O=c1cc[nH]cc1
 
 ![drawings](docs/example.svg)
 
-## Features (v0.1)
+## Features
 
 - **SMILES parsing** (OpenSMILES subset): organic subset and bracket atoms
   (isotope, `@`/`@@`, H count, charge, atom maps), all bond types incl. `/` `\`,
