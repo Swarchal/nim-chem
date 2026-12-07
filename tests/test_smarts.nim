@@ -268,3 +268,37 @@ suite "prepared molecules":
     check p.matchesAt(parseSmarts("O"), [0, 3]) == @[true, true]
     check p.matchesAt(parseSmarts("OCC=O"), [0, 3]) == @[true, false] # first atom only
     check p.matchesAt(Query(), [0]) == @[false]
+
+suite "queries built by hand":
+  test "atom and bond expressions":
+    # [C;!a]=[O,S]: an aliphatic carbon double-bonded to O or S
+    var q: Query
+    let carbon = q.addAtom(
+      QueryAtom(expr: andE(atomPrim(apAtomicNum, 6), notE(atomPrim(apAromatic))))
+    )
+    let chalcogen = q.addAtom(
+      QueryAtom(expr: orE(atomPrim(apAtomicNum, 8), atomPrim(apAtomicNum, 16)))
+    )
+    q.addBond(carbon, chalcogen, prim(bpDouble))
+    check q.numAtoms == 2
+    check q.numBonds == 1
+    check q.bondBetween(chalcogen, carbon) == 0
+    check q.atoms[chalcogen].expr.elements == {8'u8, 16}
+    check parseSmiles("CC(C)=O").hasSubstructMatch(q)
+    check parseSmiles("CC(C)=S").hasSubstructMatch(q)
+    check not parseSmiles("CC(C)O").hasSubstructMatch(q)
+    check not parseSmiles("O=c1cc[nH]cc1").hasSubstructMatch(q)
+
+  test "what a query needs from the molecule":
+    check parseSmarts("CC").needs == {}
+    check qnHydrogens in parseSmarts("[CH3]").needs
+    check qnRingSets in parseSmarts("[R2]").needs
+    check qnRingBonds in parseSmarts("C@C").needs
+    check qnValence in parseSmarts("[v4]").needs
+    check qnHydrogens in parseSmarts("[$([OH])]C").needs
+
+  test "a molecule as a query":
+    let q = parseSmiles("CC=O").toQuery
+    check q.numAtoms == 3
+    check parseSmiles("CCC(C)=O").hasSubstructMatch(q)
+    check not parseSmiles("CCO").hasSubstructMatch(q)

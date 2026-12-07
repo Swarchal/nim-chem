@@ -97,3 +97,28 @@ suite "parents":
     check parseSmiles("Oc1ccncc1").tautomerParent.same("O=c1cc[nH]cc1")
     check parseSmiles("[Na+].[O-]c1ccncc1").superParent.same("O=c1cc[nH]cc1")
     check parseSmiles("[13CH3][C@H](O)C(C)=O").superParent.same("CC(=O)C(C)O")
+
+suite "custom tautomer rules":
+  test "only the rules given are applied (as RDKit with a rules file)":
+    let ketoEnol = parseTautomerTransform("[CX4!H0]-[C]=[O;X1]", name = "keto/enol")
+    check enumerateTautomers(parseSmiles("CC(C)=O"), [ketoEnol])
+      .mapIt(it.toSmiles).sorted == @["C=C(C)O", "CC(C)=O"]
+    check enumerateTautomers(parseSmiles("CC(=O)CC(C)=O"), [ketoEnol])
+      .mapIt(it.toSmiles).sorted ==
+      @[
+        "C=C(O)C=C(C)O", "C=C(O)CC(=C)O", "C=C(O)CC(C)=O", "CC(=O)C=C(C)O",
+        "CC(=O)CC(C)=O",
+      ]
+
+  test "bad rules":
+    expect SmartsError:
+      discard parseTautomerTransform("[C")
+    expect ValueError: # unknown charge symbol
+      discard parseTautomerTransform("C=O", charges = "x0")
+    expect ValueError: # fewer bond orders than bonds
+      discard parseTautomerTransform("C=CO", bondOrders = "-")
+    expect ValueError: # one atom
+      discard parseTautomerTransform("C")
+
+  test "the default rules are RDKit's":
+    check defaultTautomerRules().len == defaultTautomerTransforms.len

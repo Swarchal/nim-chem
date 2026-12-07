@@ -26,7 +26,7 @@ suite "descriptors":
   test "counts":
     let m = parseSmiles("CC(=O)Oc1ccccc1C(=O)O")
     check m.numHeavyAtoms == 13
-    check m.numAtoms(includeH = true) == 21
+    check m.numAtomsWithHs == 21
     check m.numBonds == 13
     check m.numRings == 1
     check parseSmiles("c1ccc2ccccc2c1").numRings == 2
@@ -102,7 +102,7 @@ suite "RDKit descriptors":
     check r.aromaticCarbocycles == 1 and r.aromaticHeterocycles == 1
     check r.aliphaticCarbocycles == 1 and r.aliphaticHeterocycles == 1
     check r.saturated == 1 and r.saturatedHeterocycles == 1 and r.heterocycles == 2
-    # the symmetrized SSSR, as RDKit: 3 rings in bicyclo[2.2.2]octane
+    # the symmetrised SSSR, as RDKit: 3 rings in bicyclo[2.2.2]octane
     check parseSmiles("C1CC2CCC1CC2").ringCounts.rings == 3
     check parseSmiles("CC").ringCounts == RingCounts()
 

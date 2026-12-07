@@ -1,9 +1,9 @@
 """Shared helpers for the RDKit check scripts in this directory: building
-the example programs, running them on all CPUs, comparing item by item in
+the driver programs, running them on all CPUs, comparing item by item in
 a process pool, and caching RDKit's results between runs.
 
 The scripts import this as a sibling module (`import checklib`), which
-works when they are run as `uv run tools/<script>.py` or
+works when they are run as `uv run tools/check_<area>.py` or
 `python tools/<script>.py`.
 
 Timings printed by the scripts are summed over the separate processes; with
@@ -30,10 +30,11 @@ CACHE_DIR = os.path.join(
 )
 
 
-def build(name: str) -> str:
-    """Compiles examples/<name>.nim (release mode) and returns the path of
-    the executable."""
-    executable = os.path.join(ROOT, "examples", name)
+def build(program: str) -> str:
+    """Compiles the Nim program `program` (a path from the repository root
+    without `.nim`, e.g. "tools/drivers/smiprops") in release mode and
+    returns the path of the executable."""
+    executable = os.path.join(ROOT, program)
     source = executable + ".nim"
     command = ["nim", "c", "-d:release", "--hints:off", f"--path:{ROOT}/src"]
     subprocess.run(command + ["-o:" + executable, source], check=True)
@@ -126,7 +127,7 @@ def parallel_map(
 
 
 # ---------------------------------------------------------------------------
-# Running our examples
+# Running our driver programs
 
 
 def _run_batch(job: tuple[list[str], str, int]) -> tuple[str, float]:

@@ -28,7 +28,7 @@ suite "SELFIES encoding":
       checkpoint smiles
       check smilesToSelfies(smiles) == expected
 
-  test "aromatic SMILES is kekulized first":
+  test "aromatic SMILES is kekulised first":
     check smilesToSelfies("c1ccccc1") == "[C][=C][C][=C][C][=C][Ring1][=Branch1]"
     check smilesToSelfies("CC[Co]") == "[C][C][Co]" # not aromatic
 

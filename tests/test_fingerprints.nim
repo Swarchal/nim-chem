@@ -443,3 +443,38 @@ suite "2D pharmacophores":
       discard initPharmacophoreFactory(features, [(3, 2)])
     expect ValueError:
       discard initPharmacophoreFactory(features, [(2, 5), (4, 6)])
+
+suite "custom pharmacophore factory":
+  # the same factory as RDKit's `SigFactory` with these features (as an
+  # FDef), minPointCount 2, maxPointCount 3, no triangle pruning
+  let factory = initPharmacophoreFactory(
+    [
+      PharmacophoreFeature(family: "CO", smarts: "C=O"),
+      PharmacophoreFeature(family: "AM", smarts: "[NX3;H2,H1;!$(NC=O)]"),
+      PharmacophoreFeature(family: "AR6", smarts: "a1aaaaa1"),
+      PharmacophoreFeature(family: "HAL", smarts: "[F,Cl,Br,I]"),
+      PharmacophoreFeature(family: "AM", smarts: "[nH]"),
+    ],
+    [(1, 2), (2, 4), (4, 7), (7, 12)],
+    trianglePruneBins = false,
+  )
+
+  test "size and families":
+    check factory.len == 1320 # RDKit's GetSigSize
+    check factory.families.sorted == @["AM", "AR6", "CO", "HAL"]
+
+  test "bits as RDKit's Gen2DFingerprint":
+    check toSeq(
+      pharmacophoreFingerprint(parseSmiles("NCc1ccc(Cl)cc1C=O"), factory).onBits
+    ) == @[5, 10, 14, 20, 24, 34, 384, 448, 594, 938]
+    check toSeq(
+      pharmacophoreFingerprint(parseSmiles("O=C(N)c1ccc[nH]1"), factory).onBits
+    ) == @[9]
+    check toSeq(pharmacophoreFingerprint(parseSmiles("CCCC"), factory).onBits).len == 0
+
+  test "counts agree with bits":
+    let m = parseSmiles("NCc1ccc(Cl)cc1C=O")
+    let counts = pharmacophoreCounts(m, factory)
+    check toSeq(counts.keys).sorted == toSeq(
+      pharmacophoreFingerprint(m, factory).onBits
+    )

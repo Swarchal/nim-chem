@@ -13,7 +13,7 @@ suite "removing hydrogens":
     check parseSmiles("[H][N+](C)(C)C").toSmiles == "C[NH+](C)C"
     check parseSmiles("[H][Fe]").toSmiles == "[FeH]"
     check parseSmiles("[H]C", removeHs = false).hydrogenAtoms == 1
-    check parseSmiles("[H]C", sanitize = false).hydrogenAtoms == 1
+    check parseSmiles("[H]C", sanitise = false).hydrogenAtoms == 1
 
   test "H counts that the valence model wouldn't give become explicit":
     let m = parseSmiles("[H]n1cccc1")
@@ -27,8 +27,8 @@ suite "removing hydrogens":
     ]:
       checkpoint s
       check parseSmiles(s).hydrogenAtoms > 0
-    # a bridging H (fails the valence check, so read unsanitized)
-    check parseSmiles("B1[H]B[H]1", sanitize = false).removeHs.hydrogenAtoms == 2
+    # a bridging H (fails the valence check, so read unsanitised)
+    check parseSmiles("B1[H]B[H]1", sanitise = false).removeHs.hydrogenAtoms == 2
 
   test "chirality is re-expressed":
     check parseSmiles("[H][C@](F)(Cl)Br").toSmiles == "F[C@@H](Cl)Br"
@@ -43,8 +43,8 @@ suite "removing hydrogens":
     check parseSmiles("[H]/C(Cl)=C/F").toSmiles == parseSmiles("Cl/C=C\\F").toSmiles
     check parseSmiles("F/C([H])=C(/[H])Cl").toSmiles == parseSmiles("F/C=C\\Cl").toSmiles
 
-  test "unsanitized molecules":
-    var m = parseSmiles("[H]C([H])=O", sanitize = false)
+  test "unsanitised molecules":
+    var m = parseSmiles("[H]C([H])=O", sanitise = false)
     check m.removeHs.hydrogenAtoms == 0
     check m.removeHs.numAtoms == 2
 

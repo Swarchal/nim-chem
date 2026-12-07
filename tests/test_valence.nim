@@ -35,7 +35,7 @@ suite "valence":
   test "charged atoms":
     check validateValences(parseSmiles("C[N+](C)(C)C")).len == 0
     check validateValences(parseSmiles("C[N+](=O)[O-]")).len == 0
-    check validateValences(parseSmiles("[N+](C)(C)(C)(C)C", sanitize = false)).len == 1
+    check validateValences(parseSmiles("[N+](C)(C)(C)(C)C", sanitise = false)).len == 1
 
   test "metals are not validated":
     check validateValences(parseSmiles("[Fe](C)(C)(C)(C)(C)C")).len == 0

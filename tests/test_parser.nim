@@ -94,8 +94,8 @@ suite "SMILES parser":
       discard parseSmiles("C(C)(C)(C)(C)C")
     expect ValenceError:
       discard parseSmiles("O=O=O")
-    # sanitize can be disabled
-    check parseSmiles("C(C)(C)(C)(C)C", sanitize = false).numAtoms == 6
+    # sanitise can be disabled
+    check parseSmiles("C(C)(C)(C)(C)C", sanitise = false).numAtoms == 6
 
 suite "SMILES parser regressions":
   test "oversized numbers raise SmilesError, not OverflowDefect":
@@ -104,7 +104,7 @@ suite "SMILES parser regressions":
       "[C+99999999999999999999]",
     ]:
       expect SmilesError:
-        discard parseSmiles(bad, sanitize = false)
+        discard parseSmiles(bad, sanitise = false)
 
   test "contradictory ring-closure bond directions are rejected":
     expect SmilesError:

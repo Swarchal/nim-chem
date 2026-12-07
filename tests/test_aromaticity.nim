@@ -21,9 +21,9 @@ suite "SSSR":
     check ringSizes("C1CCC2(CC1)CCCC2") == @[5, 6] # spiro
     check ringSizes("C1CC1.C1CCC1") == @[3, 4]
 
-  test "symmetrized SSSR":
+  test "symmetrised SSSR":
     proc symmSizes(s: string): seq[int] =
-      for r in parseSmiles(s).symmetrizedSssr:
+      for r in parseSmiles(s).symmetrisedSssr:
         result.add r.len
       result.sort()
 
@@ -41,10 +41,10 @@ suite "SSSR":
       for k in 0 ..< ring.len:
         check m.bondBetween(ring[k], ring[(k + 1) mod ring.len]) >= 0
 
-suite "kekulization":
-  test "kekulize benzene":
+suite "kekulisation":
+  test "kekulise benzene":
     var m = parseSmiles("c1ccccc1")
-    kekulize(m)
+    kekulise(m)
     var doubles = 0
     for bd in m.bonds:
       check bd.order in {boSingle, boDouble}
@@ -67,9 +67,9 @@ suite "kekulization":
     let b = parseSmiles("C1=CC2=CC=CC=C2C=C1").toSmiles(kekule = true)
     check a == b
 
-  test "impossible structures raise KekulizeError":
+  test "impossible structures raise KekuliseError":
     for bad in ["c1cccc1", "c1ccnc1", "c1ccccc1(C)C", "c1cc(=O)ccc1"]:
-      expect KekulizeError:
+      expect KekuliseError:
         discard parseSmiles(bad)
 
 suite "aromaticity perception":
@@ -140,3 +140,24 @@ suite "aromaticity perception":
     check m.molecularFormula == "C4H5N"
     check totalHCount(m, 4) == 1
     check parseSmiles("O=C1C=CC=CN1").molecularFormula == "C5H5NO"
+
+suite "setAromaticity on Kekulé structures":
+  test "a Kekulé structure becomes aromatic":
+    var m = parseSmiles("C1=CC=CC=C1", sanitise = false)
+    check not m.atoms[0].aromatic
+    setAromaticity(m)
+    for atom in m.atoms:
+      check atom.aromatic
+    for bond in m.bonds:
+      check bond.order == boAromatic
+
+  test "non-aromatic rings stay as they are":
+    var m = parseSmiles("C1=CCCC=C1", sanitise = false)
+    setAromaticity(m)
+    for atom in m.atoms:
+      check not atom.aromatic
+
+  test "fused rings: only perimeter bonds of an aromatic combination":
+    var m = parseSmiles("C1=CC=C2C=CC=CC2=C1", sanitise = false)
+    setAromaticity(m)
+    check m.toSmiles == "c1ccc2ccccc2c1"

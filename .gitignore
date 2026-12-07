@@ -5,6 +5,8 @@ tests/*
 !tests/config.nims
 examples/*
 !examples/*.nim
+tools/drivers/*
+!tools/drivers/*.nim
 
 # python caches
 __pycache__/
